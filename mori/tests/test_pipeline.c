@@ -38451,6 +38451,255 @@ TEST(pipeline_kotlin_default_package) {
     PASS();
 }
 
+static bool node_has_lines(cbm_store_t *s, const char *project, const char *name, int start,
+                           int end) {
+    char qn[CBM_SZ_512];
+    snprintf(qn, sizeof(qn), "%s.%s", project, name);
+    cbm_node_t node = {0};
+    if (cbm_store_find_node_by_qn(s, project, qn, &node) != CBM_STORE_OK) {
+        return false;
+    }
+    bool same = node.start_line == start && node.end_line == end;
+    cbm_node_free_fields(&node);
+    return same;
+}
+
+/* The grammar takes such a class for an infix call if another declaration follows it. */
+TEST(pipeline_kotlin_class_before_another_declaration_issue2225) {
+    static const char *const headers[] = {"internal abstract class Pet",
+                                          "private open class Pet",
+                                          "public open class Pet",
+                                          "open internal class Pet",
+                                          "private sealed class Pet",
+                                          "internal sealed interface Pet",
+                                          "private annotation class Pet",
+                                          "private inner class Pet",
+                                          "expect open class Pet",
+                                          "actual open class Pet",
+                                          "abstract internal sealed class Pet",
+                                          "internal /* a */ abstract class Pet /* b */",
+                                          "internal data object Pet",
+                                          "class Pet"};
+    enum {
+        HEADERS = sizeof(headers) / sizeof(headers[0]),
+        FILES = HEADERS + 10,
+        LINKS = 16000,
+        PADDING = 60
+    };
+    char names[FILES + PADDING][32];
+    char texts[HEADERS][512];
+    const char *files[FILES + PADDING];
+    const char *contents[FILES + PADDING];
+    for (int i = 0; i < HEADERS; i++) {
+        snprintf(names[i], sizeof(names[i]), "H%02d.kt", i);
+        snprintf(texts[i], sizeof(texts[i]),
+                 "package h%02d\n\n%s {\n    fun speak() {}\n}\nclass Home {\n"
+                 "    fun use(pet: Pet) { pet.speak() }\n}\n",
+                 i, headers[i]);
+        contents[i] = texts[i];
+    }
+    snprintf(names[HEADERS], sizeof(names[HEADERS]), "Bare.kt");
+    contents[HEADERS] = "package bare\n"
+                        "internal abstract class One\n"
+                        "internal open class Two\n"
+                        "class Three {\n"
+                        "    fun run() {}\n"
+                        "}\n"
+                        "private enum class Four {\n"
+                        "    A\n"
+                        "}\n"
+                        "fun between() {}\n"
+                        "actual open class Five {\n"
+                        "    private companion object {\n"
+                        "        val N = 1\n"
+                        "    }\n"
+                        "}\n"
+                        "fun last() {}\n";
+    /* The source of a name is read at its place in the tree, so a wrong offset changes it. */
+    snprintf(names[HEADERS + 2], sizeof(names[HEADERS + 2]), "Text.kt");
+    contents[HEADERS + 2] = "package text\n"
+                            "// größer: internal abstract class No {\n"
+                            "val sign = \"ä € internal open class No {\"\n"
+                            "private open class Erste {\n"
+                            "    fun größe() {}\n"
+                            "}\n"
+                            "val zwei = \"ß\"\n"
+                            "private open class Zweite {\n"
+                            "    fun länge() {}\n"
+                            "}\n"
+                            "fun ende(a: Erste, z: Zweite) { a.größe(); z.länge() }\n";
+    snprintf(names[HEADERS + 3], sizeof(names[HEADERS + 3]), "Semicolon.kt");
+    contents[HEADERS + 3] = "package semicolon\n"
+                            "internal abstract class Line { fun speak() {} };\n"
+                            "private open class Lines {\n"
+                            "    fun speak() {}\n"
+                            "} ;\n"
+                            "class After {\n"
+                            "    fun speak() {}\n"
+                            "}\n";
+    /* The tree of such a chain has one level per call. */
+    static char chain[LINKS * 5 + 32];
+    size_t used = (size_t)snprintf(chain, sizeof(chain), "1");
+    for (int i = 0; i < LINKS; i++) {
+        memcpy(chain + used, " to 2", 5);
+        used += 5;
+    }
+    snprintf(chain + used, sizeof(chain) - used, "\nclass After\n");
+    snprintf(names[HEADERS + 4], sizeof(names[HEADERS + 4]), "Chain.kts");
+    contents[HEADERS + 4] = chain;
+    /* A body on one line, with what can stand around it. */
+    snprintf(names[HEADERS + 5], sizeof(names[HEADERS + 5]), "Row.kt");
+    contents[HEADERS + 5] = "private open class One { fun speak() {} }\n"
+                            "val between = 1\n"
+                            "private open class Two { fun speak() {} }\n"
+                            "class After {\n"
+                            "    fun speak() {}\n"
+                            "}\n";
+    snprintf(names[HEADERS + 6], sizeof(names[HEADERS + 6]), "RowSemicolon.kt");
+    contents[HEADERS + 6] = "private open class One { fun speak() {} }\n"
+                            "private open class Two { fun speak() {} };\n"
+                            "class After {\n"
+                            "    fun speak() {}\n"
+                            "}\n";
+    snprintf(names[HEADERS + 7], sizeof(names[HEADERS + 7]), "Comment.kt");
+    contents[HEADERS + 7] = "private open class One { fun speak() {} } // note\n"
+                            "private open class Two { fun speak() {} }\n"
+                            "// note\n"
+                            "class After {\n"
+                            "    fun speak() {}\n"
+                            "}\n";
+    snprintf(names[HEADERS + 8], sizeof(names[HEADERS + 8]), "End.kt");
+    contents[HEADERS + 8] = "class After {\n"
+                            "    fun speak() {}\n"
+                            "}\n"
+                            "private open class One { fun speak() {} }";
+    snprintf(names[HEADERS + 9], sizeof(names[HEADERS + 9]), "Nested.kt");
+    contents[HEADERS + 9] = "private open class Outer {\n"
+                            "    private open class One { fun speak() {} }\n"
+                            "    private open class Two { fun speak() {} }\n"
+                            "\n"
+                            "    fun own() {}\n"
+                            "}\n"
+                            "class After {\n"
+                            "    fun speak() {}\n"
+                            "}\n";
+    snprintf(names[HEADERS + 1], sizeof(names[HEADERS + 1]), "Infix.kts");
+    contents[HEADERS + 1] = "infix fun Any.shouldBe(check: () -> Unit) {}\n"
+                            "fun both() {}\n"
+                            "1 shouldBe { both() }\n"
+                            "String::class shouldBe { both() }\n"
+                            "class After\n";
+    for (int i = 0; i < PADDING; i++) {
+        snprintf(names[FILES + i], sizeof(names[FILES + i]), "pad/Pad%02d.kt", i);
+        contents[FILES + i] = "package pad\n";
+    }
+    for (int i = 0; i < FILES + PADDING; i++) {
+        files[i] = names[i];
+    }
+    static const struct {
+        const char *name;
+        int start, end;
+    } bare[] = {{"Bare.One", 2, 2},
+                {"Bare.Two", 3, 3},
+                {"Bare.Three", 4, 6},
+                {"Bare.Three.run", 5, 5},
+                {"Bare.Four", 7, 9},
+                {"Bare.between", 10, 10},
+                {"Bare.Five", 11, 15},
+                {"Bare.Five.Companion", 12, 14},
+                {"Bare.last", 16, 16},
+                {"Text.sign", 3, 3},
+                {"Text.Erste", 4, 6},
+                {"Text.Erste.größe", 5, 5},
+                {"Text.zwei", 7, 7},
+                {"Text.Zweite", 8, 10},
+                {"Text.Zweite.länge", 9, 9},
+                {"Text.ende", 11, 11},
+                {"Infix.shouldBe", 1, 1},
+                {"Infix.both", 2, 2},
+                {"Infix.After", 5, 5},
+                {"Semicolon.Line", 2, 2},
+                {"Semicolon.Line.speak", 2, 2},
+                {"Semicolon.Lines", 3, 5},
+                {"Semicolon.Lines.speak", 4, 4},
+                {"Semicolon.After", 6, 8},
+                {"Semicolon.After.speak", 7, 7},
+                {"Chain.After", 2, 2},
+                {"Row.One", 1, 1},
+                {"Row.One.speak", 1, 1},
+                {"Row.Two", 3, 3},
+                {"Row.Two.speak", 3, 3},
+                {"Row.After", 4, 6},
+                {"Row.After.speak", 5, 5},
+                {"RowSemicolon.One", 1, 1},
+                {"RowSemicolon.One.speak", 1, 1},
+                {"RowSemicolon.Two", 2, 2},
+                {"RowSemicolon.Two.speak", 2, 2},
+                {"RowSemicolon.After", 3, 5},
+                {"RowSemicolon.After.speak", 4, 4},
+                {"Comment.One", 1, 1},
+                {"Comment.One.speak", 1, 1},
+                {"Comment.Two", 2, 2},
+                {"Comment.Two.speak", 2, 2},
+                {"Comment.After", 4, 6},
+                {"Comment.After.speak", 5, 5},
+                {"End.After", 1, 3},
+                {"End.After.speak", 2, 2},
+                {"End.One", 4, 4},
+                {"End.One.speak", 4, 4},
+                {"Nested.Outer", 1, 6},
+                {"Nested.Outer.own", 5, 5},
+                {"Nested.One", 2, 2},
+                {"Nested.One.speak", 2, 2},
+                {"Nested.Two", 3, 3},
+                {"Nested.Two.speak", 3, 3},
+                {"Nested.After", 7, 9},
+                {"Nested.After.speak", 8, 8}};
+    static const int counts[] = {FILES, FILES + PADDING};
+    int wrong = 0;
+    for (int c = 0; c < 2; c++) {
+        ASSERT_EQ(setup_lang_repo(files, contents, counts[c]), 0);
+        char db[512];
+        snprintf(db, sizeof(db), "%s/test.db", g_lang_tmpdir);
+        cbm_pipeline_t *p = cbm_pipeline_new(g_lang_tmpdir, db, CBM_MODE_FULL);
+        ASSERT_NOT_NULL(p);
+        ASSERT_EQ(cbm_pipeline_run(p), 0);
+        cbm_store_t *s = cbm_store_open_path(db);
+        ASSERT_NOT_NULL(s);
+        const char *project = cbm_pipeline_project_name(p);
+        for (int i = 0; i < HEADERS; i++) {
+            char use[32], speak[32], pet[32], home[32];
+            snprintf(use, sizeof(use), "H%02d.Home.use", i);
+            snprintf(speak, sizeof(speak), "H%02d.Pet.speak", i);
+            snprintf(pet, sizeof(pet), "H%02d.Pet", i);
+            snprintf(home, sizeof(home), "H%02d.Home", i);
+            if (!node_has_lines(s, project, pet, 3, 5) ||
+                !node_has_lines(s, project, speak, 4, 4) ||
+                !node_has_lines(s, project, home, 6, 8) ||
+                count_lsp_calls(s, project, use, speak) != 1) {
+                printf("  %s with %d files\n", headers[i], counts[c]);
+                wrong++;
+            }
+        }
+        for (size_t i = 0; i < sizeof(bare) / sizeof(bare[0]); i++) {
+            if (!node_has_lines(s, project, bare[i].name, bare[i].start, bare[i].end)) {
+                printf("  %s with %d files\n", bare[i].name, counts[c]);
+                wrong++;
+            }
+        }
+        if (count_lsp_calls(s, project, "Text.ende", "Text.Erste.größe") != 1 ||
+            count_lsp_calls(s, project, "Text.ende", "Text.Zweite.länge") != 1) {
+            printf("  calls with %d files\n", counts[c]);
+            wrong++;
+        }
+        cbm_store_close(s);
+        cbm_pipeline_free(p);
+        teardown_lang_repo();
+    }
+    ASSERT_EQ(wrong, 0);
+    PASS();
+}
+
 /* Files without a `package` line share their classes. Each keeps the name of its file. */
 TEST(pipeline_kotlin_parents_without_a_package) {
     enum { FILES = 11, PADDING = 60 };
@@ -38500,13 +38749,17 @@ TEST(pipeline_kotlin_parents_without_a_package) {
         "fun java(k: Kid) { k.climb() }\n"
         "fun nestedInParent(h: Hut) { h.far.roll() }\n"
         "fun imported(c: Carp) { c.swim() }\n"
-        "fun importedProperty(t: Tank) { t.fish.swim() }\n"};
+        "fun importedProperty(t: Tank) { t.fish.swim() }\n"
+        "fun far(o: Bark) { o.speak() }\n"
+        "fun farHome(h: Home) { h.pet.speak() }\n"};
     static const struct {
         const char *caller, *callee;
         int count;
     } calls[] = {{".inherited", ".Pet.speak", 1},
                  {".property", ".Pet.speak", 1},
                  {".several", ".Pet.speak", 1},
+                 {".far", ".Pet.speak", 1},
+                 {".farHome", ".Pet.speak", 1},
                  {".inherited", ".Cat.speak", 0},
                  {".left", ".a.Twin.Same.run", 1},
                  {".left", ".b.Twin.Same.run", 0},
@@ -49490,6 +49743,7 @@ SUITE(pipeline) {
     RUN_TEST(pipeline_kotlin_nested_class_after_source_repair);
     RUN_TEST(pipeline_kotlin_property_of_own_nested_class);
     RUN_TEST(pipeline_kotlin_default_package);
+    RUN_TEST(pipeline_kotlin_class_before_another_declaration_issue2225);
     RUN_TEST(pipeline_kotlin_parents_without_a_package);
     RUN_TEST(pipeline_kotlin_old_surface_rebuilds);
     RUN_TEST(pipeline_lua_anonymous_functions);
