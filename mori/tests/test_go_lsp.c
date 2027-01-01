@@ -340,7 +340,7 @@ TEST(golsp_function_literal_parameters) {
         "func nested() { Each(func(s *Shelf) { Each(func(t *Shelf) { s.Add(\"a\") }) }) }\n\n"
         "func overOuter(s *Cart) { Each(func(s *Shelf) { s.Add(\"a\") }) }\n\n"
         "func afterLiteral(s *Shelf) { _ = func(s *Cart) {}; s.Add(\"a\") }\n\n"
-        "func inSelect(s *Shelf) {\n"
+        "func inSelectSame(s *Shelf) {\n"
         "\tselect { case s := <-func(s *Shelf) chan *Cart { s.Add(\"a\"); return nil }(s): _ = s "
         "}\n"
         "}\n\n"
@@ -355,9 +355,9 @@ TEST(golsp_function_literal_parameters) {
         "func byInterface() any { return func(s Adder) { s.Add(\"a\") } }\n");
     ASSERT_NOT_NULL(r);
     static const char *const callers[] = {
-        "asArgument",   "asValue",  "asAssigned",    "inGo",        "inDefer", "inReturn",
-        "inField",      "grouped",  "variadic",      "namedResult", "nested",  "overOuter",
-        "afterLiteral", "inSelect", "inSelectPlain", "inSelectCall"};
+        "asArgument",   "asValue",      "asAssigned",    "inGo",        "inDefer", "inReturn",
+        "inField",      "grouped",      "variadic",      "namedResult", "nested",  "overOuter",
+        "afterLiteral", "inSelectSame", "inSelectPlain", "inSelectCall"};
     for (size_t i = 0; i < sizeof(callers) / sizeof(callers[0]); i++) {
         int right = count_resolved(r, callers[i], "Shelf.Add");
         int wrong = count_resolved(r, callers[i], "Cart.Add");
