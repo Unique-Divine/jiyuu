@@ -21,7 +21,9 @@ pub(crate) fn is_pdf(bytes: &[u8]) -> bool {
 /// A picture or a program can have the extension of a source file. Some real
 /// source has single zero bytes, so a binary file must also have many other
 /// control characters. UTF-16 has zero bytes too, and is text. Zero bytes at the
-/// end do not count, because some editors fill up a file with them.
+/// end do not count, because some editors fill up a file with them. A script can
+/// have an archive after its last line, so one of them must be near the start, as
+/// in the headers of pictures, programs and archives.
 fn is_binary(bytes: &[u8]) -> bool {
     let end = bytes.iter().rposition(|&byte| byte != 0);
     let bytes = &bytes[..end.map_or(0, |last| last + 1)];
@@ -34,11 +36,9 @@ fn is_binary(bytes: &[u8]) -> bool {
     {
         return false;
     }
-    let control = head
-        .iter()
-        .filter(|byte| matches!(byte, 0..=8 | 14..=26 | 28..=31))
-        .count();
-    control * 20 >= head.len()
+    let is_control = |byte: &&u8| matches!(byte, 0..=8 | 14..=26 | 28..=31);
+    head.iter().take(32).any(|byte| is_control(&byte))
+        && head.iter().filter(is_control).count() * 20 >= head.len()
 }
 
 /// Valid UTF-8 stays as it is. In other text, each byte that is not part of
@@ -199,7 +199,17 @@ mod tests {
             let file = [text, vec![0; zeros]].concat();
             assert!(!is_binary(&file), "{lines} {zeros}");
         }
+        assert!(!is_binary(b"int a; /* \xf6 */\r\n\x1a\0\0\0\0\0"));
         assert!(is_binary(&[&png[..], &[0; 400]].concat()));
+        assert!(is_binary(b"SQLite format 3\0\x10\0\x01\x01\0\xff"));
+        // An archive or a picture follows the script.
+        let gzip = b"\x1f\x8b\x08\0\0\0\0\0\0\x03\xff";
+        for script in [
+            "#!/bin/sh\nunpack() { tail -n +4 \"$0\"; }\nunpack\nexit 0\n",
+            "<?php function a() { return b(); }\n__halt_compiler();",
+        ] {
+            assert!(!is_binary(&[script.as_bytes(), gzip].concat()));
+        }
         assert!(!is_binary(b""));
     }
 
