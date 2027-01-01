@@ -39301,6 +39301,50 @@ TEST(pipeline_kotlin_element_of_a_list_in_a_chain) {
     PASS();
 }
 
+/* A call without an object means an extension only if an object around it has the type. */
+TEST(pipeline_kotlin_extension_needs_an_object) {
+    const char *files[] = {"io/Lib.kt", "app/Use.kt"};
+    const char *contents[] = {
+        "package io\nopen class Chan\nfun Chan.writeInt(v: Int): Int = v\n",
+        "package app\nimport io.*\nimport io.writeInt\nimport outside.Screen\n"
+        "fun nothing(): Int = writeInt(1)\n"
+        "class Other { fun unfit(): Int = writeInt(2) }\n"
+        "fun Chan.receiver(): Int = writeInt(3)\n"
+        "class Sub : Chan() { fun parent(): Int = writeInt(4) }\n"
+        "fun block(c: Chan): Int = with(c) { writeInt(5) }\n"
+        /* `Screen` is not in the index. It can extend `Chan`. */
+        "class Page : Screen() { fun unindexed(): Int = writeInt(6) }\n"
+        "open class Base : Screen()\n"
+        "class Deep : Base() { fun deeper(): Int = writeInt(7) }\n"};
+    ASSERT_EQ(setup_lang_repo(files, contents, 2), 0);
+    char db[512];
+    snprintf(db, sizeof(db), "%s/test.db", g_lang_tmpdir);
+    cbm_pipeline_t *p = cbm_pipeline_new(g_lang_tmpdir, db, CBM_MODE_FULL);
+    ASSERT_NOT_NULL(p);
+    ASSERT_EQ(cbm_pipeline_run(p), 0);
+    cbm_store_t *s = cbm_store_open_path(db);
+    ASSERT_NOT_NULL(s);
+    const char *project = cbm_pipeline_project_name(p);
+    static const struct {
+        const char *caller;
+        int calls;
+    } cases[] = {{".nothing", 0}, {".unfit", 0},     {".receiver", 1}, {".parent", 1},
+                 {".block", 1},   {".unindexed", 1}, {".deeper", 1}};
+    int wrong = 0;
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        int calls = count_lsp_calls(s, project, cases[i].caller, "writeInt");
+        if (calls != cases[i].calls) {
+            printf("  %s: %d of %d\n", cases[i].caller, calls, cases[i].calls);
+            wrong++;
+        }
+    }
+    ASSERT_EQ(wrong, 0);
+    cbm_store_close(s);
+    cbm_pipeline_free(p);
+    teardown_lang_repo();
+    PASS();
+}
+
 /* An extension of the project with the name of a library function decides what `it` is. The pass
  * over one file and the one over all files must agree. */
 TEST(pipeline_kotlin_own_scope_function_in_a_chain) {
@@ -51537,6 +51581,7 @@ SUITE(pipeline) {
     RUN_TEST(pipeline_kotlin_chain_keeps_right_targets);
     RUN_TEST(pipeline_kotlin_element_of_a_list_in_a_chain);
     RUN_TEST(pipeline_kotlin_own_scope_function_in_a_chain);
+    RUN_TEST(pipeline_kotlin_extension_needs_an_object);
     RUN_TEST(pipeline_kotlin_function_named_like_built_in_class);
     RUN_TEST(pipeline_kotlin_star_imports);
     RUN_TEST(pipeline_kotlin_rejected_target_stays_out);
