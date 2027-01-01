@@ -5050,6 +5050,85 @@ TEST(incremental_unchecked_file_goes_once_it_is_deleted) {
     }
     PASS();
 }
+
+static void take_permission(void *path) {
+    (void)chmod(path, 0);
+}
+
+/* A file that Mori may not read stays out of a first index. Later its nodes
+ * stay as they were. It must not stop the other files from being indexed. */
+TEST(incremental_file_without_permission_does_not_stop_the_run) {
+    static const char x[] = "SELECT COUNT(*) FROM nodes WHERE file_path = 'x.py'";
+    static const char y[] = "SELECT COUNT(*) FROM nodes WHERE file_path = 'y.py'";
+    static const char edited[] = "SELECT COUNT(*) FROM nodes WHERE name = 'y' AND end_line = 4";
+    static const char named[] =
+        "SELECT COUNT(*) FROM index_coverage WHERE rel_path = 'x.py' AND detail = 'no-permission'";
+    char tmp[256];
+    snprintf(tmp, sizeof(tmp), "/tmp/cbm_denied_XXXXXX");
+    ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
+    write_temp_file(tmp, "x.py", "def x():\n    return 1\n");
+    write_temp_file(tmp, "y.py", "def y():\n    return 2\n");
+    char db[512];
+    char path[512];
+    char other[512];
+    snprintf(db, sizeof(db), "%s/denied.db", tmp);
+    snprintf(path, sizeof(path), "%s/x.py", tmp);
+    snprintf(other, sizeof(other), "%s/y.py", tmp);
+    take_permission(path);
+    FILE *readable = fopen(path, "r");
+    if (readable) { /* such as root */
+        fclose(readable);
+        th_rmtree(tmp);
+        SKIP_PLATFORM("this user may read every file");
+    }
+    ASSERT_EQ(k8s_inc_index(tmp, db), 0);
+    ASSERT_EQ(k8s_inc_count(db, x), 0);
+    ASSERT_GT(k8s_inc_count(db, y), 0);
+    ASSERT_EQ(k8s_inc_count(db, named), 1);
+
+    ASSERT_EQ(chmod(path, 0600), 0);
+    ASSERT_EQ(k8s_inc_index(tmp, db), 0);
+    int count = k8s_inc_count(db, x);
+    ASSERT_GT(count, 0);
+    ASSERT_EQ(k8s_inc_count(db, named), 0);
+
+    take_permission(path);
+    /* No new function: that would build in full, which leaves x.py out. */
+    write_temp_file(tmp, "y.py", "def y():\n    a = 1\n    b = 2\n    return a + b\n");
+    ASSERT_EQ(k8s_inc_index(tmp, db), 0);
+    ASSERT_EQ(cbm_pipeline_incremental_test_last_route(), CBM_INCREMENTAL_ROUTE_CLOSURE_REPAIR);
+    ASSERT_EQ(k8s_inc_count(db, x), count);
+    ASSERT_EQ(k8s_inc_count(db, edited), 1);
+    ASSERT_EQ(k8s_inc_count(db, named), 1);
+
+    /* Nothing can be read: an error, and the index stays. */
+    take_permission(other);
+    ASSERT_NEQ(k8s_inc_index(tmp, db), 0);
+    ASSERT_EQ(k8s_inc_count(db, x), count);
+    ASSERT_EQ(k8s_inc_count(db, edited), 1);
+    ASSERT_EQ(chmod(other, 0600), 0);
+
+    /* A file that loses its permission while the run reads it: the index stays,
+     * and the next run goes on without the file. */
+    ASSERT_EQ(chmod(path, 0600), 0);
+    write_temp_file(tmp, "x.py", "def x():\n    return 1\n\n\ndef more():\n    return 4\n");
+    cbm_pipeline_t *p = cbm_pipeline_new(tmp, db, CBM_MODE_FULL);
+    ASSERT_NOT_NULL(p);
+    cbm_pipeline_set_project_name(p, "k8sinc");
+    cbm_pipeline_incremental_test_before_final_manifest_once(take_permission, path);
+    int rc = cbm_pipeline_run(p);
+    cbm_pipeline_free(p);
+    cbm_pipeline_incremental_test_reset_faults();
+    ASSERT_EQ(rc, CBM_PIPELINE_ABORT_PRESERVE_DB);
+    ASSERT_EQ(k8s_inc_count(db, x), count);
+    ASSERT_EQ(k8s_inc_index(tmp, db), 0);
+    ASSERT_EQ(k8s_inc_count(db, x), count);
+    ASSERT_EQ(chmod(path, 0600), 0);
+    ASSERT_EQ(k8s_inc_index(tmp, db), 0);
+    ASSERT_GT(k8s_inc_count(db, x), count);
+    th_rmtree(tmp);
+    PASS();
+}
 #endif
 
 /* Deleting the only file that starts a program leaves no Process node
@@ -19913,6 +19992,146 @@ TEST(pipeline_unpacked_names_keep_nested_script_functions) {
     PASS();
 }
 
+static int count_edges_with(cbm_store_t *s, const char *project, const char *type,
+                            const char *caller_suffix, const char *callee_suffix,
+                            const char *fragment);
+
+/* A name that an import takes is no symbol with the name of a part of its path (jiyuu#2161). If the
+ * symbol lies in the file that the path names, the import goes to the module of this file. */
+TEST(pipeline_import_names_no_symbol_of_its_path) {
+#define USE(import, name, call) import "\nexport function " name "() {\n  return " call ";\n}\n"
+#define TWO(name)                                                           \
+    "export function " name "() {\n  return 1;\n}\nexport function of" name \
+    "(a) {\n  return a;\n}\n"
+    static const char *const files[][2] = {
+        {"lib/signal.ts", TWO("signal")},
+        {"lib/other.ts", TWO("other")},
+        /* Packages. */
+        {"app/pkg.ts", USE("import { start } from 'signal-kit/signal';", "pkg", "start(0)")},
+        {"app/scoped.ts", USE("import { start } from '@acme/signal';", "scoped", "start(0)")},
+        {"app/builtin.ts", USE("import { start } from 'node:signal';", "builtin", "start(0)")},
+        /* The name itself, a default import and a namespace stay as they were. */
+        {"app/itself.ts", USE("import { signal } from 'node:signal';", "itself", "signal()")},
+        {"app/whole.ts", USE("import signal from 'node:signal';", "whole", "signal()")},
+        /* Files that only their symbol shows: the folder has a dot, or an alias is not declared. */
+        {".tool/release.ts", TWO("release")},
+        {".tool/test/near.ts",
+         USE("import { ofrelease } from '../release';", "near", "ofrelease(1)")},
+        {"pkg/src/shared/gauge.ts", TWO("gauge")},
+        {"pkg/src/user/alias.ts",
+         USE("import { ofgauge } from '@/shared/gauge';", "alias", "ofgauge(1)")},
+        {"pkg/src/user/as_default.ts",
+         USE("import { default as tl } from '@/shared/gauge';", "as_default", "tl()")},
+        {"pkg/src/lever/index.ts", TWO("lever")},
+        {"pkg/src/user/index_file.ts",
+         USE("import { oflever } from '~/lever';", "index_file", "oflever(1)")},
+        {"pkg/src/meter/core.ts", TWO("meter")},
+        {"pkg/src/meter/index.ts", "export * from './core';\n"},
+        {"pkg/src/user/barrel.ts",
+         USE("import { ofmeter } from '@/meter';", "barrel", "ofmeter(1)")},
+        /* The entry of a package is not built, and a single name below baseUrl. */
+        {"packages/dial/package.json", "{\"name\": \"@acme/dial\", \"main\": \"dist/index.js\"}"},
+        {"packages/dial/src/index.ts", TWO("dial")},
+        {"packages/app/entry.ts",
+         USE("import { ofdial } from '@acme/dial';", "entry", "ofdial(1)")},
+        /* A symbol with the name of the package shows no file: a test has one too. */
+        {"packages/relay/package.json", "{\"name\": \"@acme/relay\", \"main\": \"dist/index.js\"}"},
+        {"packages/relay/src/create.ts", TWO("create")},
+        {"packages/relay/src/index.ts", "export * from './create';\n"},
+        {"packages/relay/src/a.test.ts", TWO("relay")},
+        {"packages/app/relay_use.ts",
+         USE("import { ofcreate } from '@acme/relay';", "relay_use", "ofcreate(1)")},
+        {"packages/crank/package.json", "{\"name\": \"@acme/crank\", \"main\": \"dist/main.js\"}"},
+        {"packages/crank/src/main.ts", TWO("crank")},
+        {"packages/crank/src/a.test.ts", TWO("crank")},
+        {"packages/app/crank_use.ts",
+         USE("import { ofcrank } from '@acme/crank';", "crank_use", "ofcrank(1)")},
+        {"site/tsconfig.json", "{\"compilerOptions\": {\"baseUrl\": \"src\"}}"},
+        {"site/src/knob.ts", TWO("knob")},
+        {"site/src/user/base.ts", USE("import { ofknob } from 'knob';", "base", "ofknob(1)")},
+        {"pkg/src/user/sub.ts",
+         USE("import { ofgauge } from '@acme/pkg/shared/gauge';", "sub", "ofgauge(1)")},
+    };
+#undef TWO
+#undef USE
+    static const struct {
+        const char *type;
+        const char *from;
+        const char *to;
+        int count;
+    } want[] = {
+        {"CALLS", ".pkg.pkg", ".signal", 0},
+        {"CALLS", ".scoped.scoped", ".signal", 0},
+        {"CALLS", ".builtin.builtin", ".signal", 0},
+        {"IMPORTS", ".builtin.ts.__file__", ".signal", 0},
+        {"CALLS", ".itself.itself", ".lib.signal.signal", 1},
+        {"CALLS", ".whole.whole", ".lib.signal.signal", 1},
+        {"CALLS", ".near.near", "release.ofrelease", 1},
+        {"CALLS", ".near.near", "release.release", 0},
+        {"IMPORTS", ".near.ts.__file__", "release.release", 0},
+        {"IMPORTS", ".near.ts.__file__", ".release.ts.__file__", 1},
+        {"CALLS", ".alias.alias", ".shared.gauge.ofgauge", 1},
+        {"CALLS", ".alias.alias", ".shared.gauge.gauge", 0},
+        {"IMPORTS", ".alias.ts.__file__", ".shared.gauge", 1},
+        {"CALLS", ".as_default.as_default", ".shared.gauge.gauge", 1},
+        {"CALLS", ".sub.sub", ".shared.gauge.ofgauge", 1},
+        {"CALLS", ".index_file.index_file", ".lever.oflever", 1},
+        {"CALLS", ".index_file.index_file", ".lever.lever", 0},
+        {"IMPORTS", ".index_file.ts.__file__", ".src.lever", 1},
+        {"IMPORTS", ".barrel.ts.__file__", ".src.meter", 1},
+        {"CALLS", ".barrel.barrel", ".meter.core.meter", 0},
+        {"CALLS", ".entry.entry", ".dial.src.ofdial", 1},
+        {"CALLS", ".entry.entry", ".dial.src.dial", 0},
+        {"IMPORTS", ".entry.ts.__file__", ".dial.src", 1},
+        {"IMPORTS", ".relay_use.ts.__file__", ".relay.src", 1},
+        {"CALLS", ".relay_use.relay_use", ".create.ofcreate", 1},
+        {"IMPORTS", ".crank_use.ts.__file__", ".crank.src.main", 1},
+        {"CALLS", ".crank_use.crank_use", ".src.main.ofcrank", 1},
+        {"CALLS", ".base.base", ".src.knob.ofknob", 1},
+        {"CALLS", ".base.base", ".src.knob.knob", 0},
+        {"IMPORTS", ".base.ts.__file__", ".src.knob", 1},
+        {"IMPORTS", ".sub.ts.__file__", ".shared.gauge", 1},
+    };
+    /* More than 50 files take pass_parallel.c, fewer pass_calls.c. */
+    for (int fillers = 0; fillers <= 52; fillers += 52) {
+        char tmp[256];
+        snprintf(tmp, sizeof(tmp), "/tmp/cbm_import_symbol_XXXXXX");
+        ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
+        for (size_t i = 0; i < sizeof(files) / sizeof(files[0]); i++) {
+            write_temp_file(tmp, files[i][0], files[i][1]);
+        }
+        for (int i = 0; i < fillers; i++) {
+            char name[64];
+            char body[64];
+            snprintf(name, sizeof(name), "pad/filler%d.js", i);
+            snprintf(body, sizeof(body), "function pad%d() {}\n", i);
+            write_temp_file(tmp, name, body);
+        }
+        char db_path[512];
+        snprintf(db_path, sizeof(db_path), "%s/imports.db", tmp);
+        cbm_pipeline_t *p = cbm_pipeline_new(tmp, db_path, CBM_MODE_FULL);
+        ASSERT_NOT_NULL(p);
+        ASSERT_EQ(cbm_pipeline_run(p), 0);
+        cbm_store_t *s = cbm_store_open_path(db_path);
+        ASSERT_NOT_NULL(s);
+        const char *project = cbm_pipeline_project_name(p);
+        int wrong = 0;
+        for (size_t i = 0; i < sizeof(want) / sizeof(want[0]); i++) {
+            int count = count_edges_with(s, project, want[i].type, want[i].from, want[i].to, NULL);
+            if (count != want[i].count) {
+                printf("  %d fillers: %s %s -> %s: %d\n", fillers, want[i].type, want[i].from,
+                       want[i].to, count);
+                wrong++;
+            }
+        }
+        ASSERT_EQ(wrong, 0);
+        cbm_store_close(s);
+        cbm_pipeline_free(p);
+        th_rmtree(tmp);
+    }
+    PASS();
+}
+
 /* A bare call of a name that the file neither imports nor gives a value cannot mean a function
  * inside a function of another file, also when no other function has the name (jiyuu#2127). */
 TEST(pipeline_bare_call_leaves_nested_script_functions) {
@@ -30329,12 +30548,13 @@ static int count_lsp_calls(cbm_store_t *s, const char *project, const char *call
     return count_calls_with(s, project, caller_suffix, callee_suffix, "lsp");
 }
 
-/* As count_lsp_calls, with any properties fragment (NULL = every CALLS edge). */
-static int count_calls_with(cbm_store_t *s, const char *project, const char *caller_suffix,
-                            const char *callee_suffix, const char *fragment) {
+/* Edges of one type between nodes with these QN suffixes and this properties fragment. */
+static int count_edges_with(cbm_store_t *s, const char *project, const char *type,
+                            const char *caller_suffix, const char *callee_suffix,
+                            const char *fragment) {
     cbm_edge_t *edges = NULL;
     int edge_count = 0;
-    cbm_store_find_edges_by_type(s, project, "CALLS", &edges, &edge_count);
+    cbm_store_find_edges_by_type(s, project, type, &edges, &edge_count);
     int hits = 0;
     for (int i = 0; i < edge_count; i++) {
         cbm_node_t src = {0};
@@ -30358,6 +30578,12 @@ static int count_calls_with(cbm_store_t *s, const char *project, const char *cal
     if (edges)
         cbm_store_free_edges(edges, edge_count);
     return hits;
+}
+
+/* As count_lsp_calls, with any properties fragment (NULL = every CALLS edge). */
+static int count_calls_with(cbm_store_t *s, const char *project, const char *caller_suffix,
+                            const char *callee_suffix, const char *fragment) {
+    return count_edges_with(s, project, "CALLS", caller_suffix, callee_suffix, fragment);
 }
 
 static int check_python_crossfile_typed_field_calls_issue1277(bool parallel) {
@@ -47644,6 +47870,7 @@ SUITE(pipeline) {
     RUN_TEST(pipeline_hint_goes_before_nested_script_functions);
     RUN_TEST(pipeline_unpacked_names_keep_nested_script_functions);
     RUN_TEST(pipeline_bare_call_leaves_nested_script_functions);
+    RUN_TEST(pipeline_import_names_no_symbol_of_its_path);
     RUN_TEST(pipeline_csharp_types_with_one_full_name);
     RUN_TEST(pipeline_kotlin_types_of_other_files);
     RUN_TEST(pipeline_kotlin_surface_has_type_names);
@@ -48117,6 +48344,7 @@ SUITE(pipeline_semantic_manifest_repro) {
     RUN_TEST(incremental_shell_deploy_edit_keeps_its_edges);
 #ifndef _WIN32
     RUN_TEST(incremental_unchecked_file_goes_once_it_is_deleted);
+    RUN_TEST(incremental_file_without_permission_does_not_stop_the_run);
 #endif
     RUN_TEST(incremental_deleted_spawner_drops_its_process);
     RUN_TEST(incremental_deleted_caller_drops_its_route);

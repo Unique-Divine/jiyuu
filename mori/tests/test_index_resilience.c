@@ -21,6 +21,9 @@
 #include <string.h>
 #include <time.h>
 #include <limits.h>
+#ifndef _WIN32
+#include <sys/stat.h> /* chmod */
+#endif
 
 /* glibc's _FORTIFY_SOURCE realpath() aborts unless the output buffer is at
  * least PATH_MAX bytes, independent of the actual path length. */
@@ -1008,7 +1011,109 @@ TEST(index_relative_repo_path_canonicalized) {
 #endif /* !_WIN32 */
 }
 
+#ifndef _WIN32
+static bool ri_lists(yyjson_val *files, const char *path) {
+    size_t idx = 0;
+    size_t max = 0;
+    yyjson_val *file = NULL;
+    yyjson_arr_foreach(files, idx, max, file) {
+        const char *found =
+            yyjson_get_str(yyjson_is_obj(file) ? yyjson_obj_get(file, "path") : file);
+        if (found && strcmp(found, path) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/* A file that Mori may not read is a gap. The reply names it after a full build
+ * as well as after an update, and never says that somebody left it out. */
+TEST(index_file_without_permission_is_named) {
+    RProj lp;
+    memset(&lp, 0, sizeof(lp));
+    snprintf(lp.tmpdir, sizeof(lp.tmpdir), "/tmp/cbm_resil_XXXXXX");
+    ASSERT_NOT_NULL(cbm_mkdtemp(lp.tmpdir));
+    ri_write_text(lp.tmpdir, ".cbmignore", "left_out.py\n");
+    ri_write_text(lp.tmpdir, "left_out.py", "x = 1\n");
+    ri_write_text(lp.tmpdir, "good.py", "def alpha():\n    return 1\n");
+    ri_write_text(lp.tmpdir, "closed.py", "def beta():\n    return 2\n");
+    char path[700];
+    snprintf(path, sizeof(path), "%s/closed.py", lp.tmpdir);
+    ASSERT_EQ(chmod(path, 0), 0);
+    FILE *readable = fopen(path, "r");
+    if (readable) { /* such as root */
+        fclose(readable);
+        th_rmtree(lp.tmpdir);
+        SKIP_PLATFORM("this user may read every file");
+    }
+    char *resp = NULL;
+    cbm_store_t *store = ri_index_capture(&lp, &resp);
+    ASSERT_NOT_NULL(store);
+    cbm_store_close(store); /* an open store keeps an update from being published */
+    char iargs[700];
+    snprintf(iargs, sizeof(iargs), "{\"repo_path\":\"%s\"}", lp.tmpdir);
+    char qargs[900];
+    snprintf(qargs, sizeof(qargs),
+             "{\"project\":\"%s\",\"diagnostics\":\"full\",\"format\":\"json\"}", lp.project);
+    /* A first build. Then the file had been indexed and is closed: an update.
+     * Then a new Python function in another file: a full build again. */
+    static const char *const routes[] = {"full", "repair", "full"};
+    for (int run = 0; run < 3; run++) {
+        if (run == 1) {
+            ASSERT_EQ(chmod(path, 0600), 0);
+            resp = cbm_mcp_handle_tool(lp.srv, "index_repository", iargs);
+            ASSERT_NOT_NULL(resp);
+            printf("    readable: %s\n", resp);
+            ASSERT_NOT_NULL(strstr(resp, "\"route\":\"repair\""));
+            ASSERT_NULL(strstr(resp, "closed.py"));
+            free(resp);
+            ASSERT_EQ(chmod(path, 0), 0);
+        } else if (run == 2) {
+            ri_write_text(lp.tmpdir, "good.py",
+                          "def alpha():\n    return 1\n\n\ndef gamma():\n    return 3\n");
+        }
+        if (run > 0) {
+            resp = cbm_mcp_handle_tool(lp.srv, "index_repository", iargs);
+        }
+        ASSERT_NOT_NULL(resp);
+        yyjson_doc *doc = yyjson_read(resp, strlen(resp), 0);
+        yyjson_val *reply = yyjson_obj_get(yyjson_doc_get_root(doc), "structuredContent");
+        printf("    run %d: %s\n", run, resp);
+        ASSERT_STR_EQ(yyjson_get_str(yyjson_obj_get(reply, "status")), "indexed");
+        ASSERT_STR_EQ(yyjson_get_str(yyjson_obj_get(reply, "route")), routes[run]);
+        yyjson_val *closed = yyjson_obj_get(reply, "unreadable_files");
+        ASSERT_EQ(yyjson_get_int(yyjson_obj_get(closed, "count")), 1);
+        ASSERT_TRUE(ri_lists(yyjson_obj_get(closed, "files"), "closed.py"));
+        ASSERT_EQ(yyjson_get_int(yyjson_obj_get(reply, "skipped_count")), 1);
+        ASSERT_EQ(yyjson_get_int(yyjson_obj_get(reply, "not_indexed_files_count")), 1);
+        yyjson_val *by_design = yyjson_obj_get(yyjson_obj_get(reply, "not_indexed_files"), "files");
+        ASSERT_TRUE(ri_lists(by_design, "left_out.py"));
+        ASSERT_FALSE(ri_lists(by_design, "closed.py"));
+        yyjson_doc_free(doc);
+        free(resp);
+
+        resp = cbm_mcp_handle_tool(lp.srv, "index_status", qargs);
+        ASSERT_NOT_NULL(resp);
+        doc = yyjson_read(resp, strlen(resp), 0);
+        reply = yyjson_obj_get(yyjson_doc_get_root(doc), "structuredContent");
+        yyjson_val *skipped = yyjson_obj_get(yyjson_obj_get(reply, "skipped"), "files");
+        ASSERT_TRUE(ri_lists(skipped, "closed.py"));
+        by_design = yyjson_obj_get(yyjson_obj_get(reply, "not_indexed"), "files");
+        ASSERT_TRUE(ri_lists(by_design, "left_out.py"));
+        ASSERT_FALSE(ri_lists(by_design, "closed.py"));
+        yyjson_doc_free(doc);
+        free(resp);
+    }
+    ASSERT_EQ(chmod(path, 0600), 0);
+    rh_cleanup(&lp, NULL);
+    PASS();
+}
+#endif
+
 SUITE(index_resilience) {
+#ifndef _WIN32
+    RUN_TEST(index_file_without_permission_is_named);
+#endif
     RUN_TEST(index_oversized_file_reported);
     RUN_TEST(index_clean_run_no_logfile);
     RUN_TEST(index_long_log_override_writes_no_cut_path);

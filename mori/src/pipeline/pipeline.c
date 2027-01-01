@@ -4375,8 +4375,9 @@ static int final_manifest_build(cbm_final_manifest_gate_t *run) {
 
 static bool final_manifest_equal_ordinary(cbm_final_manifest_gate_t *run) {
     final_manifest_observe(run, 'O');
-    return cbm_pipeline_settle_manifest(run->baseline, run->baseline_count, &run->manifest,
-                                        &run->manifest_count, NULL, 0);
+    return cbm_pipeline_settle_manifest(run->pipeline->repo_path, run->baseline,
+                                        run->baseline_count, &run->manifest, &run->manifest_count,
+                                        NULL, 0);
 }
 
 static bool final_manifest_equal_frozen(cbm_final_manifest_gate_t *run) {
@@ -4917,9 +4918,22 @@ static int pipeline_discover(cbm_pipeline_t *p, const cbm_discover_opts_t *opts,
     if (listed) {
         return cbm_pipeline_frozen_listed_files(p, files, file_count);
     }
-    return cbm_discover_ex2(p->repo_path, opts, files, file_count, &p->excluded_dirs,
-                            &p->excluded_count, &p->ignored_files, &p->ignored_count,
-                            &p->ignored_total);
+    int rc = cbm_discover_ex2(p->repo_path, opts, files, file_count, &p->excluded_dirs,
+                              &p->excluded_count, &p->ignored_files, &p->ignored_count,
+                              &p->ignored_total);
+    if (rc != 0 || (*file_count > 0 && !p->frozen)) {
+        return rc;
+    }
+    /* An empty index must not replace a good one, and a frozen index must have
+     * every file. */
+    for (int i = 0; i < p->ignored_count; i++) {
+        if (strcmp(p->ignored_files[i].reason, "no-permission") == 0) {
+            cbm_log_error("pipeline.err", "reason", "no_permission", "path",
+                          p->ignored_files[i].rel_path);
+            return CBM_DISCOVER_ERROR;
+        }
+    }
+    return 0;
 }
 
 struct cbm_staged_run {
