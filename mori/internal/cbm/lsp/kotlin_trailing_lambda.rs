@@ -588,6 +588,46 @@ pub(crate) unsafe extern "C" fn cbm_kotlin_process_call_with_lambda(
     // SAFETY: The callbacks borrow the live tree and context.
     unsafe {
         cbm_kotlin_resolve_outer_call(ctx, call.as_raw());
+        // In `a.let { .. }.b()` the callee of the last call holds the one before. The line
+        // above resolves each of them, but not what their arguments and lambdas hold.
+        let chain: Vec<_> =
+            std::iter::successors(Some(call), |call| call_before(*call))
+                .collect();
+        for call in chain.into_iter().rev() {
+            walk_arguments(
+                ctx, arena, registry, scope, it_type, this_type, call,
+            );
+        }
+    }
+}
+
+/// The call that the callee of this one starts with, as `a.b()` in `a.b().c.d()`.
+fn call_before(call: BorrowedNode<'_>) -> Option<BorrowedNode<'_>> {
+    let mut node = call.named_children().next()?;
+    loop {
+        node = match node.kind().to_bytes() {
+            b"call_expression" => return Some(node),
+            b"navigation_expression"
+            | b"parenthesized_expression"
+            | b"postfix_expression"
+            | b"indexing_expression" => node.named_children().next()?,
+            _ => return None,
+        };
+    }
+}
+
+/// Walks the arguments of one call and its lambda.
+unsafe fn walk_arguments(
+    ctx: *mut KotlinContext,
+    arena: *mut Arena,
+    registry: *const TypeRegistry,
+    scope: *mut *mut c_void,
+    it_type: *mut Type,
+    this_type: *mut Type,
+    call: BorrowedNode<'_>,
+) {
+    // SAFETY: The callbacks borrow the live tree and context.
+    unsafe {
         for child in call
             .indexed_children()
             .filter(|child| child.is_named())

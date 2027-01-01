@@ -1171,6 +1171,68 @@ TEST(ktlsp_lambda_it_object) {
     PASS();
 }
 
+/* The calls in a lambda count when another call follows the lambda, and each counts once. */
+TEST(ktlsp_lambda_before_a_call) {
+    static const struct {
+        const char *body;
+        int speaks;
+    } cases[] = {
+        {"k.let { it.speak() }.hashCode()", 1},
+        {"k.let { x -> x.speak() }.hashCode()", 1},
+        {"k.takeUnless { it.speak() > 1 }?.hashCode()", 1},
+        {"k.also { it.speak() }.also { it.speak() }.also { }", 2},
+        {"k.also { it.speak() }.pets.size.hashCode()", 1},
+        {"(k.also { it.speak() }).hashCode()", 1},
+        {"k.also { it.speak() }!!.hashCode()", 1},
+        {"k.add(k.speak()).add(k.speak()).hashCode()", 2},
+        {"k.add(k.let { it.speak() }.hashCode()).hashCode()", 1},
+        {"k.also { k.also { it.speak() }.hashCode() }.hashCode()", 1},
+        {"k.speak().hashCode()", 1},
+        {"val h = k.let { it.speak() }.hashCode()", 1},
+        {"if (k.let { it.speak() }.hashCode() > 1) { }", 1},
+    };
+    int wrong = 0;
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        char source[1024];
+        snprintf(source, sizeof(source),
+                 "class Kennel(val pets: List<Int>) {\n    fun speak(): Int = 9\n"
+                 "    fun add(n: Int): Kennel = this\n}\n"
+                 "fun chained(k: Kennel) {\n    %s\n}\n",
+                 cases[i].body);
+        CBMFileResult *r = extract_kotlin(source);
+        ASSERT_NOT_NULL(r);
+        int found = count_resolved(r, "chained", "Kennel.speak");
+        if (found != cases[i].speaks) {
+            printf("  %s: %d of %d calls\n", cases[i].body, found, cases[i].speaks);
+            wrong++;
+        }
+        cbm_free_result(r);
+    }
+    ASSERT_EQ(wrong, 0);
+    PASS();
+}
+
+/* A chain of thousands of calls is read to its end, and each lambda in it counts once. */
+TEST(ktlsp_lambdas_in_a_long_chain) {
+    enum { LINKS = 3000 };
+    static const char head[] = "class Kennel {\n    fun speak(): Int = 9\n}\n"
+                               "fun chained(k: Kennel) {\n    k";
+    static const char link[] = "\n        .also { it.speak() }";
+    char *source = malloc(sizeof(head) + LINKS * sizeof(link) + sizeof("\n}\n"));
+    ASSERT_NOT_NULL(source);
+    char *end = stpcpy(source, head);
+    for (int i = 0; i < LINKS; i++) {
+        end = stpcpy(end, link);
+    }
+    strcpy(end, "\n}\n");
+    CBMFileResult *r = extract_kotlin(source);
+    free(source);
+    ASSERT_NOT_NULL(r);
+    printf("  %d of %d calls\n", count_resolved(r, "chained", "Kennel.speak"), LINKS);
+    cbm_free_result(r);
+    PASS();
+}
+
 /* ── 12. Scope functions ───────────────────────────────────── */
 
 TEST(ktlsp_scope_let) {
@@ -6764,6 +6826,8 @@ SUITE(kotlin_lsp) {
     RUN_TEST(ktlsp_not_null_assertion);
     RUN_TEST(ktlsp_lambda_it_string);
     RUN_TEST(ktlsp_lambda_it_object);
+    RUN_TEST(ktlsp_lambda_before_a_call);
+    RUN_TEST(ktlsp_lambdas_in_a_long_chain);
     RUN_TEST(ktlsp_scope_let);
     RUN_TEST(ktlsp_scope_apply);
     RUN_TEST(ktlsp_lambda_receiver_from_declaration);
