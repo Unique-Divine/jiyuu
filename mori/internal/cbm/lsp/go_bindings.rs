@@ -264,18 +264,29 @@ pub(super) fn body(file: &File<'_>, node: Node<'_>) {
 
 pub(super) fn file(file: &File<'_>, root: Node<'_>) {
     // Package bindings precede function bodies, independent of source order.
-    for declaration in root.named_children().filter(|node| {
-        matches!(
-            node.kind().to_bytes(),
-            b"var_declaration" | b"const_declaration"
-        )
-    }) {
+    let values = || {
+        root.named_children().filter(|node| {
+            matches!(
+                node.kind().to_bytes(),
+                b"var_declaration" | b"const_declaration"
+            )
+        })
+    };
+    for declaration in values() {
         if !file.keep_working() {
             return;
         }
         for spec in declaration.named_children() {
             statement(file, spec);
         }
+    }
+    // A call outside a function belongs to the package, as in the extractor.
+    file.set_caller(file.package);
+    for declaration in values() {
+        if !file.keep_working() {
+            return;
+        }
+        file.walk(declaration);
     }
     for declaration in root.named_children().filter(|node| {
         matches!(

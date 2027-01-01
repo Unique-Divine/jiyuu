@@ -318,6 +318,41 @@ TEST(golsp_type_switch_parts) {
     PASS();
 }
 
+/* A function literal in a package variable has types like one in a function. Its
+ * calls belong to the package. */
+TEST(golsp_package_level_literals) {
+    static const char *const values[] = {
+        "var F = func(s *Shelf) { s.Add(\"a\") }",
+        "var F func(*Shelf) = func(s *Shelf) { s.Add(\"a\") }",
+        "var F = struct{ Run func(*Shelf) }{Run: func(s *Shelf) { s.Add(\"a\") }}",
+        "var F = map[string]func(*Shelf){\"a\": func(s *Shelf) { s.Add(\"a\") }}",
+        "var F = Each(func(s *Shelf) { s.Add(\"a\") })",
+        "var F = func() { s := Make(); s.Add(\"a\") }",
+        "var (\n\tG = 1\n\tF = func() { late.Add(\"a\") }\n)\n\nvar late = Make()",
+        "var s *Cart\n\nvar F = func(s *Shelf) { s.Add(\"a\") }",
+    };
+    for (size_t i = 0; i < sizeof(values) / sizeof(values[0]); i++) {
+        char source[1024];
+        snprintf(source, sizeof(source),
+                 "package main\n\n"
+                 "type Shelf struct{}\n\nfunc (s *Shelf) Add(n string) {}\n\n"
+                 "type Cart struct{}\n\nfunc (c *Cart) Add(n string) {}\n\n"
+                 "func Each(f func(*Shelf)) int { return 0 }\n\n"
+                 "func Make() *Shelf { return nil }\n\n%s\n",
+                 values[i]);
+        CBMFileResult *r = extract_go(source);
+        ASSERT_NOT_NULL(r);
+        int right = count_resolved(r, "", "Shelf.Add");
+        if (right != 1) {
+            printf("  %s: Shelf.Add %d\n", values[i], right);
+        }
+        ASSERT_EQ(right, 1);
+        ASSERT_EQ(count_resolved(r, "", "Cart.Add"), 0);
+        cbm_free_result(r);
+    }
+    PASS();
+}
+
 /* A parameter of a function literal has its type wherever the literal stands. */
 TEST(golsp_function_literal_parameters) {
     CBMFileResult *r = extract_go(
@@ -2488,6 +2523,7 @@ SUITE(go_lsp) {
     /* Closures */
     RUN_TEST(golsp_closure);
     RUN_TEST(golsp_type_switch_parts);
+    RUN_TEST(golsp_package_level_literals);
     RUN_TEST(golsp_function_literal_parameters);
 
     /* Composite literals */
