@@ -369,6 +369,8 @@ fn receive(file: &File<'_>, node: Node<'_>) {
     let Some(right) = node.field(c"right") else {
         return;
     };
+    // The received value comes before the names that it gives a type.
+    file.walk(right);
     let ty = evaluate(file, Some(right), 0);
     let received = match file.view(ty) {
         TypeView::Channel(elem) => elem,

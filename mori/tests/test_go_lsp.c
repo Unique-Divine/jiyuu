@@ -279,12 +279,24 @@ TEST(golsp_function_literal_parameters) {
         "func nested() { Each(func(s *Shelf) { Each(func(t *Shelf) { s.Add(\"a\") }) }) }\n\n"
         "func overOuter(s *Cart) { Each(func(s *Shelf) { s.Add(\"a\") }) }\n\n"
         "func afterLiteral(s *Shelf) { _ = func(s *Cart) {}; s.Add(\"a\") }\n\n"
+        "func inSelect(s *Shelf) {\n"
+        "\tselect { case s := <-func(s *Shelf) chan *Cart { s.Add(\"a\"); return nil }(s): _ = s "
+        "}\n"
+        "}\n\n"
+        "func inSelectPlain(x *Shelf) {\n"
+        "\tselect { case <-func(s *Shelf) chan int { s.Add(\"a\"); return nil }(x): }\n"
+        "}\n\n"
+        "func (s *Shelf) Each(f func(*Shelf)) chan int { return nil }\n\n"
+        "func inSelectCall(x *Shelf) {\n"
+        "\tselect { case v, ok := <-x.Each(func(s *Shelf) { s.Add(\"a\") }): _, _ = v, ok }\n"
+        "}\n\n"
         "func fromLibrary(s *Cart) { _ = func(s http.Header) { s.Add(\"a\") } }\n\n"
         "func byInterface() any { return func(s Adder) { s.Add(\"a\") } }\n");
     ASSERT_NOT_NULL(r);
     static const char *const callers[] = {
-        "asArgument", "asValue",  "asAssigned",  "inGo",   "inDefer",   "inReturn",    "inField",
-        "grouped",    "variadic", "namedResult", "nested", "overOuter", "afterLiteral"};
+        "asArgument",   "asValue",  "asAssigned",    "inGo",        "inDefer", "inReturn",
+        "inField",      "grouped",  "variadic",      "namedResult", "nested",  "overOuter",
+        "afterLiteral", "inSelect", "inSelectPlain", "inSelectCall"};
     for (size_t i = 0; i < sizeof(callers) / sizeof(callers[0]); i++) {
         int right = count_resolved(r, callers[i], "Shelf.Add");
         int wrong = count_resolved(r, callers[i], "Cart.Add");
@@ -296,6 +308,7 @@ TEST(golsp_function_literal_parameters) {
         ASSERT_EQ(wrong, 0);
         ASSERT_EQ(open, 0);
     }
+    ASSERT_EQ(count_resolved(r, "inSelectCall", "Shelf.Each"), 1);
     ASSERT_EQ(count_resolved(r, "fromLibrary", "Cart.Add"), 0);
     ASSERT_EQ(count_resolved(r, "byInterface", "Adder.Add"), 1);
     cbm_free_result(r);
