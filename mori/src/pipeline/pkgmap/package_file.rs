@@ -1,0 +1,75 @@
+//! The file that a JS or TS import names below a package of this project, such
+//! as `@acme/kit/locale/words`.
+
+use super::graph::{Node, Resolution, lookup, pkgmap};
+use super::manifest::{EXPORT_KEY, FOLDER_KEY};
+use super::resolve::module_file;
+use super::{HashTable, join};
+use crate::import_path::{sources, split_package, stem};
+
+/// The module at `path`, or the folder if `path` names one with an `index`
+/// file. A file without a module, as in a hidden folder, gives its File node.
+fn at<'a>(res: &Resolution<'a>, path: &[u8]) -> Option<&'a Node> {
+    let wanted = stem(path);
+    let folder = |node: &&Node| {
+        node.label() == Some(b"Folder")
+            && node.path() == Some(wanted)
+            && node
+                .qn()
+                .and_then(|qn| res.graph.qn(&[qn, b".index"].concat()))
+                .is_some_and(module_file)
+    };
+    let module = |node: &&Node| {
+        module_file(node)
+            && node
+                .path()
+                .is_some_and(|file| file == path || stem(file) == wanted)
+    };
+    // The extension keeps a dot in `tool.config` from being cut off.
+    res.module_at(&[wanted, b".ts"].concat())
+        .filter(|node| module(node) || folder(node))
+        .or_else(|| res.module_at(path).filter(module))
+        .or_else(|| {
+            [b"".as_slice(), b".ts", b".tsx", b".js"]
+                .into_iter()
+                .find_map(|end| res.file(&[path, end].concat()))
+        })
+}
+
+/// What `exports` of the package gives for `rest`: the target of the same
+/// path, or of the longest pattern `locale/*` with the rest in place of `*`.
+fn exported(map: &HashTable, folder: &[u8], rest: &[u8]) -> Option<Vec<u8>> {
+    let key = |sub: &[u8]| [EXPORT_KEY, folder, b"/", sub].concat();
+    if let Some(target) = lookup(map, &key(rest)) {
+        return Some(target.to_vec());
+    }
+    (0..rest.len())
+        .rev()
+        .filter(|&cut| cut == 0 || rest[cut - 1] == b'/')
+        .find_map(|cut| {
+            let target = lookup(map, &key(&[&rest[..cut], b"*"].concat()))?;
+            let star = target.iter().position(|&byte| byte == b'*')?;
+            Some([&target[..star], &rest[cut..], &target[star + 1..]].concat())
+        })
+}
+
+/// `None` if `path` names nothing below a package of this project. `Some(None)`
+/// if its package has no such file in the index. Without a scope, `app/util`
+/// can also start with a folder that has the name of a package: then `None`.
+pub(super) fn below_package<'a>(
+    res: &Resolution<'a>,
+    path: &[u8],
+) -> Option<Option<&'a Node>> {
+    let (name, rest) = split_package(path)?;
+    // SAFETY: Resolution runs within one index run, as `pkgmap` requires.
+    let map = unsafe { pkgmap() }?;
+    let folder = lookup(map, &[FOLDER_KEY, name].concat())?;
+    let target = exported(map, folder, rest);
+    let file = target
+        .iter()
+        .map(Vec::as_slice)
+        .chain([rest])
+        .flat_map(sources)
+        .find_map(|file| at(res, &join(folder, &file)));
+    (file.is_some() || name.starts_with(b"@")).then_some(file)
+}
