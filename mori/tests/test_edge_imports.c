@@ -2741,7 +2741,8 @@ TEST(ei_pkgmap_walk_keeps_swift_boundaries_and_exclusions) {
     cbm_pkg_entries_free(&entries);
 
     ASSERT_EQ(cbm_pkgmap_scan_repo(root, &entries, exclusions, 1), 2);
-    ASSERT_EQ(entries.count, 2);
+    /* package.json gives the package and its folder. */
+    ASSERT_EQ(entries.count, 3);
     cbm_pkg_entries_free(&entries);
 #ifndef _WIN32
     ASSERT_EQ(unlink(TH_PATH(root, "linked-package")), 0);
@@ -2765,7 +2766,7 @@ TEST(ei_pkgmap_walk_accepts_extended_length_win32_root) {
     cbm_pkg_entries_t entries;
     cbm_pkg_entries_init(&entries);
     ASSERT_EQ(cbm_pkgmap_scan_repo(fixture.path, &entries, NULL, 0), 2);
-    ASSERT_EQ(entries.count, 2);
+    ASSERT_EQ(entries.count, 3);
     bool found_web = false;
     for (int i = 0; i < entries.count; i++) {
         if (strcmp(entries.items[i].pkg_name, "fixture-web") == 0) {
