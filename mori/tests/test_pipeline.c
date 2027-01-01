@@ -5150,6 +5150,92 @@ TEST(incremental_closed_config_keeps_its_calls) {
 #endif
 
 #ifndef _WIN32
+enum { LINKED_TO_ONE = 1, LINKED_TO_TWO = 2 };
+
+/* Which folders the calls through the alias lead to, or -1. */
+static int linked_config_calls(const char *db) {
+    static const char calls[] =
+        "SELECT COUNT(*) FROM edges e JOIN nodes t ON t.id = e.target_id JOIN nodes s ON "
+        "s.id = e.source_id WHERE e.type = 'CALLS' AND s.name = 'useIt' AND t.file_path = '%s'";
+    char one[320], two[320];
+    snprintf(one, sizeof(one), calls, "web/one/paint.ts");
+    snprintf(two, sizeof(two), calls, "web/two/paint.ts");
+    int to_one = k8s_inc_count(db, one), to_two = k8s_inc_count(db, two);
+    return to_one < 0 || to_two < 0 ? -1
+                                    : (to_one ? LINKED_TO_ONE : 0) | (to_two ? LINKED_TO_TWO : 0);
+}
+
+/* A configuration can be a link. Its aliases count if the file behind it is in the
+ * project, and a change of that file is seen. Nothing of this stops the run. */
+TEST(incremental_config_can_be_a_link) {
+    char base[256], tmp[300], db[512], config[512], middle[512];
+    snprintf(base, sizeof(base), "/tmp/cbm_linked_config_XXXXXX");
+    ASSERT_NOT_NULL(cbm_mkdtemp(base));
+    snprintf(tmp, sizeof(tmp), "%s/repo", base);
+    snprintf(db, sizeof(db), "%s/linked.db", base);
+    snprintf(config, sizeof(config), "%s/web/tsconfig.json", tmp);
+    snprintf(middle, sizeof(middle), "%s/shared/middle.json", tmp);
+    static const char one[] = "{\"compilerOptions\":{\"paths\":{\"@/*\":[\"one/*\"]}}}";
+    static const char two[] = "{\"compilerOptions\":{\"paths\":{\"@/*\":[\"two/*\"]}}}";
+    write_temp_file(tmp, "web/one/paint.ts", "export function paintAll() { return 1; }\n");
+    write_temp_file(tmp, "web/two/paint.ts", "export function paintAll() { return 2; }\n");
+    write_temp_file(tmp, "web/use.ts",
+                    "import { paintAll } from '@/paint';\n"
+                    "export function useIt() { return paintAll(); }\n");
+    write_temp_file(tmp, "shared/one.json", one);
+    write_temp_file(tmp, "shared/two.json", two);
+    write_temp_file(tmp, "shared/real.json", one);
+    write_temp_file(base, "outside/one.json", one);
+    ASSERT_EQ(symlink("real.json", middle), 0);
+    static const struct {
+        const char *what, *target; /* the link leads there, NULL leaves it */
+        const char *real;          /* new text of shared/real.json */
+        int calls, rows;
+    } steps[] = {
+        {"in the project", "../shared/one.json", NULL, LINKED_TO_ONE, 1},
+        {"to another file", "../shared/two.json", NULL, LINKED_TO_TWO, 1},
+        {"to a link", "../shared/middle.json", NULL, LINKED_TO_ONE, 1},
+        {"the text behind it changes", NULL, two, LINKED_TO_TWO, 1},
+        {"out of the project", "../../outside/one.json", NULL, 0, 0},
+        {"back in", "../shared/one.json", NULL, LINKED_TO_ONE, 1},
+        {"to nothing", "../shared/none.json", NULL, 0, 0},
+        {"to itself", "tsconfig.json", NULL, 0, 0},
+    };
+    enum { STEPS = sizeof(steps) / sizeof(steps[0]) };
+    static const char rows[] = "SELECT COUNT(*) FROM file_hashes WHERE rel_path = "
+                               "'web/tsconfig.json'";
+    int wrong = 0;
+    for (int step = 0; step < STEPS; step++) {
+        if (steps[step].target) {
+            (void)cbm_unlink(config);
+            ASSERT_EQ(symlink(steps[step].target, config), 0);
+        }
+        if (steps[step].real) {
+            write_temp_file(tmp, "shared/real.json", steps[step].real);
+        }
+        /* An update, a run without a change, and a new index. */
+        char fresh[600];
+        snprintf(fresh, sizeof(fresh), "%s.%d", db, step);
+        int rc = k8s_inc_index(tmp, db), calls = linked_config_calls(db);
+        cbm_incremental_route_t route = cbm_pipeline_incremental_test_last_route();
+        int found = k8s_inc_count(db, rows), again = k8s_inc_index(tmp, db);
+        cbm_incremental_route_t next = cbm_pipeline_incremental_test_last_route();
+        int full = k8s_inc_index(tmp, fresh), full_calls = linked_config_calls(fresh);
+        bool good = rc == 0 && again == 0 && full == 0 && calls == steps[step].calls &&
+                    full_calls == calls && found == steps[step].rows &&
+                    next == CBM_INCREMENTAL_ROUTE_NOOP;
+        printf("    %s: exit %d %d %d, calls %d and %d of %d, rows %d of %d, routes %d %d%s\n",
+               steps[step].what, rc, again, full, calls, full_calls, steps[step].calls, found,
+               steps[step].rows, (int)route, (int)next, good ? "" : " WRONG");
+        wrong += !good;
+    }
+    th_rmtree(base);
+    ASSERT_EQ(wrong, 0);
+    PASS();
+}
+#endif
+
+#ifndef _WIN32
 /* A file that cannot be checked keeps its nodes. They must go once the file is
  * surely gone, so the update has to remember the file. */
 TEST(incremental_unchecked_file_goes_once_it_is_deleted) {
@@ -50440,6 +50526,7 @@ SUITE(pipeline_semantic_manifest_repro) {
     RUN_TEST(incremental_closed_config_keeps_its_calls);
 #endif
 #ifndef _WIN32
+    RUN_TEST(incremental_config_can_be_a_link);
     RUN_TEST(incremental_unchecked_file_goes_once_it_is_deleted);
     RUN_TEST(incremental_file_without_permission_does_not_stop_the_run);
     RUN_TEST(incremental_file_that_loses_its_permission_is_not_deleted);
