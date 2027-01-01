@@ -2337,8 +2337,12 @@ int cbm_pipeline_build_fresh_semantic_manifest(cbm_pipeline_t *p, const char *pr
  *   15: semantic vectors and SEMANTICALLY_RELATED edges use repository-local
  *      qualified names. Existing indexes rebuild once to refresh saved vectors
  *      and edges computed from checkout-dependent project names.
+ *  16: calls bind to other definitions: one name shared by several types or
+ *      packages no longer sends a Rust, Kotlin or C# call to the wrong one.
+ *      Release 0.15.3 wrote version 15 with the old edges, and an unchanged
+ *      file is not resolved again, so an index rebuilds once on upgrade.
  * The unresolved-call coverage threshold remains independent. */
-enum { CBM_SEMANTIC_INDEX_VERSION = 15 };
+enum { CBM_SEMANTIC_INDEX_VERSION = 16 };
 
 typedef struct {
     cbm_gbuf_t *gbuf;

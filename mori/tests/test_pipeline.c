@@ -35525,6 +35525,108 @@ TEST(pipeline_nextjs_semantic_upgrade_issue759) {
     PASS();
 }
 
+/* CBM_SEMANTIC_INDEX_VERSION 16: an index version 15 wrote can send a call to
+ * the wrong definition, and an unchanged tree is otherwise a no-op. The stored
+ * index is put back to that state by hand: its version, and a CALLS edge that
+ * ends at the wrong function. The run after that must rebuild in full and equal
+ * a fresh index, with the stored decision record kept. The next one is a no-op. */
+static int calls_upgrade_run(const char *repo, const char *db_path,
+                             cbm_incremental_route_t *route) {
+    cbm_pipeline_incremental_test_reset_faults();
+    cbm_pipeline_t *p = cbm_pipeline_new(repo, db_path, CBM_MODE_FULL);
+    if (!p) {
+        return -1;
+    }
+    (void)cbm_pipeline_set_project_name(p, "callsup");
+    int rc = cbm_pipeline_run(p);
+    *route = cbm_pipeline_incremental_test_last_route();
+    cbm_pipeline_free(p);
+    return rc;
+}
+
+static bool calls_upgrade_digest(const char *db_path, unsigned char out[32]) {
+    cbm_store_t *store = cbm_store_open_path_query(db_path);
+    bool ok = store && cbm_store_graph_content_digest(store, "callsup", out) == CBM_STORE_OK;
+    cbm_store_close(store);
+    return ok;
+}
+
+TEST(pipeline_call_targets_semantic_upgrade) {
+    char tmp[256];
+    snprintf(tmp, sizeof(tmp), "/tmp/cbm_calls_upgrade_XXXXXX");
+    ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
+    write_temp_file(tmp, "src/first.rs", "pub fn run() {}\n");
+    write_temp_file(tmp, "src/second.rs", "pub fn run() {}\n");
+    write_temp_file(tmp, "src/lib.rs",
+                    "mod first;\nmod second;\n\npub fn start() {\n    first::run();\n}\n");
+    char db_path[512];
+    char fresh_path[512];
+    snprintf(db_path, sizeof(db_path), "%s/callsup.db", tmp);
+    snprintf(fresh_path, sizeof(fresh_path), "%s/fresh.db", tmp);
+    static const char right[] =
+        "SELECT COUNT(*) FROM edges e JOIN nodes s ON s.id = e.source_id JOIN nodes t ON"
+        " t.id = e.target_id WHERE e.type = 'CALLS' AND s.name = 'start'"
+        " AND t.file_path = 'src/first.rs'";
+    static const char wrong[] =
+        "SELECT COUNT(*) FROM edges e JOIN nodes s ON s.id = e.source_id JOIN nodes t ON"
+        " t.id = e.target_id WHERE e.type = 'CALLS' AND s.name = 'start'"
+        " AND t.file_path = 'src/second.rs'";
+
+    cbm_incremental_route_t route[4];
+    int first_rc = calls_upgrade_run(tmp, db_path, &route[0]);
+    int right_first = k8s_inc_count(db_path, right);
+
+    cbm_store_t *store = cbm_store_open_path(db_path);
+    ASSERT_NOT_NULL(store);
+    ASSERT_EQ(cbm_store_adr_store(store, "callsup", "## PURPOSE\nkept"), CBM_STORE_OK);
+    ASSERT_EQ(cbm_store_exec(store, "UPDATE index_coverage_meta SET coverage_version = 15;"
+                                    "UPDATE edges SET target_id = (SELECT id FROM nodes WHERE"
+                                    " label = 'Function' AND file_path = 'src/second.rs')"
+                                    " WHERE type = 'CALLS' AND source_id = (SELECT id FROM nodes"
+                                    " WHERE label = 'Function' AND name = 'start');"),
+              CBM_STORE_OK);
+    cbm_store_close(store);
+    int right_old = k8s_inc_count(db_path, right);
+    int wrong_old = k8s_inc_count(db_path, wrong);
+
+    /* Nothing in the tree changed: only the version says the index is stale. */
+    int upgrade_rc = calls_upgrade_run(tmp, db_path, &route[1]);
+    int right_new = k8s_inc_count(db_path, right);
+    int wrong_new = k8s_inc_count(db_path, wrong);
+    int again_rc = calls_upgrade_run(tmp, db_path, &route[2]);
+    int fresh_rc = calls_upgrade_run(tmp, fresh_path, &route[3]);
+    unsigned char upgraded[32];
+    unsigned char fresh[32];
+    bool digests =
+        calls_upgrade_digest(db_path, upgraded) && calls_upgrade_digest(fresh_path, fresh);
+
+    store = cbm_store_open_path(db_path);
+    ASSERT_NOT_NULL(store);
+    cbm_adr_t adr = {0};
+    int adr_rc = cbm_store_adr_get(store, "callsup", &adr);
+    bool kept = adr_rc == CBM_STORE_OK && adr.content && strstr(adr.content, "kept");
+    cbm_store_adr_free(&adr);
+    cbm_store_close(store);
+    cbm_pipeline_incremental_test_reset_faults();
+    th_rmtree(tmp);
+
+    ASSERT_EQ(first_rc, 0);
+    ASSERT_EQ(right_first, 1);
+    ASSERT_EQ(right_old, 0);
+    ASSERT_EQ(wrong_old, 1);
+    ASSERT_EQ(upgrade_rc, 0);
+    ASSERT_EQ(route[1], CBM_INCREMENTAL_ROUTE_FORCED_FULL);
+    ASSERT_EQ(right_new, 1);
+    ASSERT_EQ(wrong_new, 0);
+    ASSERT_TRUE(kept);
+    ASSERT_EQ(again_rc, 0);
+    ASSERT_EQ(route[2], CBM_INCREMENTAL_ROUTE_NOOP);
+    ASSERT_EQ(fresh_rc, 0);
+    ASSERT_TRUE(digests);
+    ASSERT_EQ(memcmp(upgraded, fresh, sizeof(fresh)), 0);
+    PASS();
+}
+
 /* CBM_SEMANTIC_INDEX_VERSION 14: an index version 13 wrote has no GraphQL
  * field-path Route (__graphql__Query.ping) or its HANDLES, and an unchanged
  * tree is otherwise a no-op, so only the version makes the upgraded binary
@@ -49612,6 +49714,7 @@ SUITE(pipeline) {
     RUN_TEST(pipeline_nextjs_incremental_lifecycle_issue759);
     RUN_TEST(pipeline_nextjs_semantic_upgrade_issue759);
     RUN_TEST(pipeline_graphql_field_routes_semantic_upgrade);
+    RUN_TEST(pipeline_call_targets_semantic_upgrade);
     RUN_TEST(pipeline_nextjs_quoted_route_round_trip_issue759);
     RUN_TEST(pipeline_python_app_factory_routes_issue1548);
     RUN_TEST(pipeline_python_nested_def_is_function_local_issue1548);
