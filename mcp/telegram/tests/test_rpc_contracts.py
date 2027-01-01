@@ -801,20 +801,73 @@ async def test_privacy_refuses_unresolved(monkeypatch, field):
 
 
 @pytest.mark.asyncio
-async def test_global_search_skips_first_page(monkeypatch):
+async def test_global_search_across_channels(monkeypatch):
+    from fake_telegram import FakeTelegram
+    from telegram_mcp import runtime
     from telegram_mcp.tools import messages
 
-    client = configure(monkeypatch, messages, basic_chat())
+    server = FakeTelegram()
+    await server.start()
+    client = server.client()
+    monkeypatch.setitem(runtime.clients, "local", client)
+    try:
+        await client.connect()
+        response = await messages.search_global(
+            query="sample", page=51, page_size=2, account="local"
+        )
+        assert [r["id"] for r in json.loads(response)["results"]] == [501, 500]
+        assert server.search_offsets == [(100, 0, 0, 0), (2, 8, 502, 12)]
+        server.stall_search = True
+        assert "Incomplete" in await messages.search_global(
+            query="sample", page=2, page_size=100, account="local"
+        )
+    finally:
+        await client.disconnect()
+        await server.stop()
 
-    async def read(peer, limit, **kwargs):
-        return [
-            types.Message(id=i, peer_id=types.PeerUser(7), date=None, message="sample")
-            for i in range(limit)
-        ]
 
-    monkeypatch.setattr(client, "get_messages", read, raising=False)
-    response = await messages.search_global(query="sample", page=2, page_size=2)
-    assert [r["id"] for r in json.loads(response)["results"]] == [2, 3]
+@pytest.mark.asyncio
+async def test_bad_global_page_never_opens_client(monkeypatch):
+    from telegram_mcp.tools import messages
+
+    monkeypatch.setattr(messages, "get_client", lambda _: pytest.fail("opened client"))
+    for page, size in ((0, 1), (1, -1)):
+        assert "positive" in await messages.search_global(
+            query="sample", page=page, page_size=size
+        )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "link",
+    [
+        "https://t.me/joinchat/FirstHash/SecondHash/",
+        "https://example.org/+SampleHash?x=1",
+        "t.me/other/+SampleHash",
+        "https://t.me.example/+SampleHash",
+    ],
+)
+async def test_bad_invite_never_sent(monkeypatch, link):
+    client = configure(monkeypatch, groups, basic_chat())
+    result = await groups.join_chat_by_link(link=link)
+    assert not client.requests and "Hash" not in result
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "link",
+    [
+        "ExampleHash",
+        "+ExampleHash",
+        "joinchat/ExampleHash",
+        "https://t.me/+ExampleHash/?x=1",
+        "telegram.me/joinchat/ExampleHash#part",
+    ],
+)
+async def test_invite_forms(monkeypatch, link):
+    client = configure(monkeypatch, groups, basic_chat(), joined_updates())
+    await groups.join_chat_by_link(link=link)
+    assert [r.hash for r in client.requests] == ["ExampleHash", "ExampleHash"]
 
 
 @pytest.mark.asyncio

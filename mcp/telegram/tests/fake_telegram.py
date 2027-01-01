@@ -45,6 +45,8 @@ def _vector(*items) -> bytes:
 
 class FakeTelegram:
     def __init__(self) -> None:
+        self.search_offsets: list[tuple[int, int, int, int]] = []
+        self.stall_search = False
         self.port = 0
         self.connections = 0
         # Names of the requests that arrived, in order.
@@ -183,6 +185,35 @@ class FakeTelegram:
             body = struct.pack("<Ii", RPC_ERROR, code) + types.NearestDc.serialize_bytes(message)
         elif name in self.unreadable:
             body = struct.pack("<I", 0xDEADBEEF)
+        elif name == "SearchGlobalRequest":
+            self.search_offsets.append(
+                (
+                    request.limit,
+                    getattr(request.offset_peer, "channel_id", 0),
+                    request.offset_id,
+                    request.offset_rate,
+                )
+            )
+            channels: list[types.TypeChat] = [
+                types.Channel(
+                    id=i, title="Example", photo=types.ChatPhotoEmpty(), date=now, access_hash=i
+                )
+                for i in (7, 8)
+            ]
+            rows: list[types.TypeMessage] = [
+                types.Message(1, types.PeerChannel(7), now, "first")
+            ] + [types.Message(i, types.PeerChannel(8), now, "next") for i in range(600, 499, -1)]
+            start = 0 if not request.offset_id or self.stall_search else 602 - request.offset_id
+            body = bytes(
+                types.messages.MessagesSlice(
+                    count=len(rows),
+                    messages=rows[start : start + request.limit],
+                    topics=[],
+                    chats=channels,
+                    users=[],
+                    next_rate=12,
+                )
+            )
         elif name == "GetFileRequest":
             body = bytes(
                 types.upload.File(
