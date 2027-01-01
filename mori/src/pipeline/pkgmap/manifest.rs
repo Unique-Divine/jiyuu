@@ -28,6 +28,8 @@ pub(super) const EXPORT_KEY: &[u8] = b"=>";
 /// Before the folder and the name of a package from outside that the
 /// `package.json` in this folder asks for.
 pub(super) const DEPENDENCY_KEY: &[u8] = b"=-";
+/// Before each folder with a `package.json`, also one without a name.
+pub(super) const PACKAGE_KEY: &[u8] = b"=/";
 
 /// Does the version stand for a package from outside, not for a folder?
 fn from_outside(version: &[u8]) -> bool {
@@ -114,6 +116,7 @@ impl Manifest {
         let dir = dirname(path);
         match self {
             Self::Node => {
+                emit(&[PACKAGE_KEY, dir].concat(), dir);
                 if let Some(doc) = Document::read(source) {
                     let root = doc.root();
                     for section in [

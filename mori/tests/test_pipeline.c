@@ -20771,6 +20771,16 @@ TEST(pipeline_import_by_an_alias_that_no_setting_knows) {
         {"free/src/deep/high.ts", USE("~/top/tool", "by_top")},
         {"free/src/deep/hash.ts", USE("#/x/tool", "by_hash")},
         {"free/src/deep/none.ts", USE("@/missing/tool", "by_none")},
+        /* A package in another one: nothing above its package.json counts. */
+        {"outer/package.json", "{\"name\": \"outer\"}"},
+        {"outer/lib/kit.ts", ONE("act")},
+        {"outer/apps/a/package.json", "{}"},
+        {"outer/apps/a/src/feat/inner_none.ts", USE("@/lib/kit", "by_inner_none")},
+        {"outer/apps/b/package.json", "{\"private\": true}"},
+        {"outer/apps/b/src/lib/kit.ts", ONE("act")},
+        {"outer/apps/b/src/feat/inner_own.ts", USE("@/lib/kit", "by_inner_own")},
+        {"grow/lib/kit.ts", ONE("act")},
+        {"grow/app/src/grown.ts", USE("@/lib/kit", "by_grown")},
         /* A known alias leads to src, although a nearer folder has the path too. */
         {"known/tsconfig.json", "{\"compilerOptions\": {\"paths\": {\"@/*\": [\"./src/*\"]}}}"},
         {"known/src/x/tool.ts", ONE("act")},
@@ -20788,6 +20798,8 @@ TEST(pipeline_import_by_an_alias_that_no_setting_knows) {
     };
     /* A second file for the alias. It appears, and goes again. */
     static const char second[] = "free/src/deep/x/tool.ts";
+    /* So does this package.json. */
+    static const char package[] = "grow/app/package.json";
     static const struct {
         const char *from;
         const char *to;
@@ -20797,6 +20809,10 @@ TEST(pipeline_import_by_an_alias_that_no_setting_knows) {
         {".free.src.deep.use.ts.__file__", ".free.src.deep.x.tool", {0, 0}},
         {".hash.ts.__file__", "tool", {0, 0}},
         {".high.ts.__file__", ".top.tool", {1, 1}},
+        {".inner_none.ts.__file__", "kit", {0, 0}},
+        {".inner_own.ts.__file__", ".apps.b.src.lib.kit", {1, 1}},
+        {".inner_own.ts.__file__", ".outer.lib.kit", {0, 0}},
+        {".grown.ts.__file__", ".grow.lib.kit", {1, 0}},
         {".none.ts.__file__", "tool", {0, 0}},
         {".known.src.deep.use.ts.__file__", ".known.src.x.tool", {1, 1}},
         {".known.src.deep.use.ts.__file__", ".known.src.deep.x.tool", {0, 0}},
@@ -20825,7 +20841,10 @@ TEST(pipeline_import_by_an_alias_that_no_setting_knows) {
             snprintf(path, sizeof(path), "%s/%s", tmp, second);
             if (run == 1) {
                 write_temp_file(tmp, second, ONE("act"));
+                write_temp_file(tmp, package, "{}");
             } else if (run == 2) {
+                ASSERT_EQ(remove(path), 0);
+                snprintf(path, sizeof(path), "%s/%s", tmp, package);
                 ASSERT_EQ(remove(path), 0);
             }
             char db_path[512];

@@ -2,7 +2,7 @@
 //! as `@acme/kit/locale/words`.
 
 use super::graph::{Node, Resolution, lookup, pkgmap};
-use super::manifest::{DEPENDENCY_KEY, EXPORT_KEY, FOLDER_KEY};
+use super::manifest::{DEPENDENCY_KEY, EXPORT_KEY, FOLDER_KEY, PACKAGE_KEY};
 use super::resolve::{aliased, module_file};
 use super::{HashTable, dirname, join};
 use crate::import_path::{
@@ -119,6 +119,8 @@ pub(super) fn above<'a>(
     {
         return at(res, known.bytes());
     }
+    // SAFETY: Resolution runs within one index run, as `pkgmap` requires.
+    let map = unsafe { pkgmap() };
     let mut folder = dirname(source);
     let mut only = None;
     loop {
@@ -129,7 +131,9 @@ pub(super) fn above<'a>(
         }
         only = only.or(found);
         if folder.is_empty()
-            || res.file(&join(folder, b"package.json")).is_some()
+            || map.is_some_and(|map| {
+                lookup(map, &[PACKAGE_KEY, folder].concat()).is_some()
+            })
         {
             return only;
         }
