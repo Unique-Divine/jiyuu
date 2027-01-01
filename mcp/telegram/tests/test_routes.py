@@ -187,7 +187,9 @@ async def test_combined_send_and_partial_forward(monkeypatch):
 
         async def get_messages(self, entity, ids):
             def member(mid):
-                return types.Message(mid, types.PeerUser(11), date=None, grouped_id=1)
+                return types.Message(
+                    mid, types.PeerUser(11), date=None, message="sample", grouped_id=1
+                )
 
             return [member(4), member(9)] if isinstance(ids, list) else member(4)
 

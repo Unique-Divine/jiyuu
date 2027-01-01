@@ -1657,6 +1657,8 @@ async def _get_history(
             reverse = order == "oldest"
             if query:
                 offsets["search"] = query
+                if not (lower or upper):
+                    offsets["limit"] = skip + limit
             elif not before_id:
                 # Telegram serializes dates as signed seconds. Fall back to
                 # filtering locally if the exclusive boundary would wrap.
