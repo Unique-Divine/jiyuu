@@ -35704,15 +35704,18 @@ TEST(pipeline_kotlin_known_block_objects) {
         "interface Flow<T> {\n    val pass: (T) -> Unit\n}\nfun <T> Flow<T>.pass() {}\n"
         "class Plug(val fix: () -> Unit, val tie: (String) -> Unit)\n"
         "fun plug(block: Plug.() -> Unit) {}\nfun Builder.fix(a: Int) {}\n"
-        "class Rock\nfun Rock.own(a: Int) {}\n"
+        "class Rock\nfun Rock.sole(a: Int) {}\n"
         "class Text(val own: (String) -> Unit)\nfun text(block: Text.() -> Unit) {}\n"
         "class Two {\n    val own: (Int, x: Int) -> Unit = { _, _ -> }\n}\n"
         "fun two(block: Two.() -> Unit) {}\n"
-        "class Wide(val own: (Long) -> Unit)\nfun wide(block: Wide.() -> Unit) {}\n"
+        "class Wide(val own: (Long) -> Unit, val sole: (Long) -> Unit)\nfun wide(block: Wide.() -> "
+        "Unit) {}\n"
         "class Free(val own: suspend (Any) -> Unit)\nfun free(block: Free.() -> Unit) {}\n"
         "class Self(val own: Self.(Int) -> Unit)\nfun self(block: Self.() -> Unit) {}\n"
         "class Lazy {\n    val own = { a: Int -> a }\n}\nfun lambda(block: Lazy.() -> Unit) {}\n"
-        "class Title {\n    var own = \"\"\n}\nfun title(block: Title.() -> Unit) {}\n",
+        "class Title {\n    var own = \"\"\n}\nfun title(block: Title.() -> Unit) {}\n"
+        "class Act {\n    operator fun invoke(a: String) {}\n}\n"
+        "class Acts(val own: Act)\nfun act(block: Acts.() -> Unit) {}\n",
         "package app.use\nimport app.net.*\nimport app.build.*\n"
         "fun known() { engine { config(1) } }\n"
         "fun nested() { engine { build { config(1) } } }\n"
@@ -35734,7 +35737,7 @@ TEST(pipeline_kotlin_known_block_objects) {
         "    fun inside() { engine { keep(1) } }\n}\n"
         "fun extended(link: Link, flow: Flow<Int>) {\n    link.send()\n    flow.pass()\n}\n"
         "fun aroundBlock() { build { plug { fix(1) } } }\n"
-        "fun unrelated(wide: Wide) { wide.own(1) }\n"
+        "fun unrelated(wide: Wide) { wide.sole(1) }\n"
         "fun textProperty() { build { text { own(1) } } }\n"
         "fun twoProperty() { build { two { own(1) } } }\n"
         "fun wideProperty() { build { wide { own(1) } } }\n"
@@ -35742,6 +35745,8 @@ TEST(pipeline_kotlin_known_block_objects) {
         "fun selfProperty() { build { self { own(1) } } }\n"
         "fun lambdaProperty() { build { lambda { own(1) } } }\n"
         "fun titleProperty() { build { title { own(1) } } }\n"
+        "fun actProperty() { build { act { own(1) } } }\n"
+        "fun actText() { build { act { own(\"x\") } } }\n"
         "class Scope {\n    fun Plug.tie(a: Int) {}\n"
         "    fun ownExtension(plug: Plug) { plug.tie(1) }\n}\n"};
     static const struct {
@@ -35769,13 +35774,15 @@ TEST(pipeline_kotlin_known_block_objects) {
                  {".inside", ".Owner.keep", 1},
                  {".extended", ".send", 1},
                  {".extended", ".pass", 1},
-                 {".unrelated", ".own", 0},
+                 {".unrelated", ".sole", 0},
                  {".textProperty", ".Builder.own", 1},
+                 {".actProperty", ".Builder.own", 1},
+                 {".actText", ".Builder.own", 0},
                  {".twoProperty", ".Builder.own", 1},
-                 {".wideProperty", ".own", 0},
-                 {".freeProperty", ".own", 0},
-                 {".selfProperty", ".own", 0},
-                 {".lambdaProperty", ".own", 0}};
+                 {".wideProperty", ".Builder.own", 0},
+                 {".freeProperty", ".Builder.own", 0},
+                 {".selfProperty", ".Builder.own", 0},
+                 {".lambdaProperty", ".Builder.own", 0}};
     char names[PADDING][32];
     for (int i = 0; i < PADDING; i++) {
         snprintf(names[i], sizeof(names[i]), "pad/Pad%02d.kt", i);

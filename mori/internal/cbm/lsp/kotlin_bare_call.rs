@@ -169,13 +169,11 @@ pub(crate) unsafe fn property_call(
             // From another file, a property without a written type comes as `Any`.
             return PropertyCall::Open;
         } else {
+            let invoke = ffi_output::c_str(c"invoke");
             cbm_kotlin_type_is_alias(registry, value)
-                || !kotlin_lookup_method(
-                    ctx,
-                    value,
-                    ffi_output::c_str(c"invoke"),
-                )
-                .is_null()
+                || !kotlin_lookup_method(ctx, value, invoke).is_null()
+                    && !KnownArguments::new(ctx, BorrowedNode::from_root(site))
+                        .rule_out(value, invoke)
         };
         if takes {
             PropertyCall::Yes
