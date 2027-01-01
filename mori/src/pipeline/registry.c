@@ -1306,6 +1306,23 @@ static bool same_module_receiver_guard_lang(CBMLanguage lang) {
            lang == CBM_LANG_SVELTE || lang == CBM_LANG_ASTRO;
 }
 
+void cbm_script_trust_imported_name(CBMLanguage lang, const char *callee_name,
+                                    const CBMImportArray *imports, cbm_resolution_t *res) {
+    if (!same_module_receiver_guard_lang(lang) || !callee_name || !imports || !res->strategy ||
+        strcmp(res->strategy, "unique_name") != 0) {
+        return;
+    }
+    for (int i = 0; i < imports->count; i++) {
+        const CBMImport *imp = &imports->items[i];
+        /* `{ within as near }`: a project function called `near` is another one. */
+        if (imp->local_name && strcmp(imp->local_name, callee_name) == 0 &&
+            (!imp->member || strcmp(imp->member, callee_name) == 0)) {
+            res->confidence = CONF_UNIQUE_NAME;
+            return;
+        }
+    }
+}
+
 /* Builtin globals of the JS runtime (ECMAScript, browser, Node/CommonJS). Like
  * PERL_BUILTINS a fact about the language, not about corpus fashion. MUST stay
  * sorted ASCII-ascending for bsearch. */
@@ -1916,7 +1933,7 @@ static bool registry_label_is_callable(const char *label) {
  * (cbm_pipeline_fqn_module), minus the trailing `__init__` / `index` segment
  * that symbol QNs drop (pkg/__init__.py defines proj.pkg.f). 0 when there is
  * no module QN or `qualified_name` does not extend that prefix. */
-static size_t python_def_prefix_len(const char *module_qn, const char *qualified_name) {
+static size_t file_def_prefix_len(const char *module_qn, const char *qualified_name) {
     static const char *const dropped[] = {".__init__", ".index"};
     size_t n = module_qn ? strlen(module_qn) : 0;
     for (size_t i = 0; i < sizeof(dropped) / sizeof(dropped[0]); i++) {
@@ -3546,6 +3563,22 @@ static void candidates_in_reach(const cbm_registry_t *r, const qn_array_t *arr, 
         .items = items, .count = n, .cap = n, .is_test = is_test, .is_test_cap = n, .lang = lang};
 }
 
+/* Is `qn` a top-level symbol of the caller's file, or a member of one? For
+ * `app/index.ts`, whose symbols are `app.name`, `app.other.name` can also be of
+ * the file `app/other.ts`. So the owner must be a symbol too. */
+static bool declared_in_file(const cbm_registry_t *r, const char *qn, const char *module_qn) {
+    size_t len = file_def_prefix_len(module_qn, qn);
+    const char *last = strrchr(qn, '.');
+    if (len == 0 || last == qn + len) {
+        return len != 0;
+    }
+    char owner[CBM_SZ_512];
+    int n = snprintf(owner, sizeof(owner), "%.*s", (int)(last - qn), qn);
+    return n > 0 && (size_t)n < sizeof(owner) &&
+           !memchr(qn + len + SKIP_ONE, '.', (size_t)(last - qn) - len - SKIP_ONE) &&
+           cbm_registry_label_of(r, owner) != NULL;
+}
+
 /* Strategies 3.5, 3 and 4 over one same-name candidate set. `lang` reaches
  * receiver_chain_admits and value_receiver_blind only (see there): it is the
  * calling file's language on the CALLS path and CBM_LANG_COUNT on every other
@@ -3576,7 +3609,9 @@ static cbm_resolution_t resolve_name_candidates(const cbm_registry_t *r, const q
         }
         double conf = CONF_UNIQUE_NAME;
         if (import_vals && import_count > 0 &&
-            !is_import_reachable(arr->items[0], import_vals, import_count)) {
+            !is_import_reachable(arr->items[0], import_vals, import_count) &&
+            !(same_module_receiver_guard_lang(lang) &&
+              declared_in_file(r, arr->items[0], module_qn))) {
             conf *= DEFAULT_CONFIDENCE;
         }
         return (cbm_resolution_t){arr->items[0], "unique_name", conf, REG_RESOLVED};
@@ -5725,7 +5760,7 @@ cbm_resolution_t cbm_registry_resolve_lexical(const cbm_registry_t *r, const cha
     char scope[CBM_SZ_512];
     char candidate[CBM_SZ_512];
     size_t len = scope_qn ? strlen(scope_qn) : 0;
-    size_t floor = python_def_prefix_len(module_qn, scope_qn);
+    size_t floor = file_def_prefix_len(module_qn, scope_qn);
     if (!r || !callee_name || !callee_name[0] || strchr(callee_name, '.') ||
         strstr(callee_name, "::") || len == 0 || len >= sizeof(scope) || floor == 0) {
         return empty_result();

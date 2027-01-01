@@ -1442,6 +1442,8 @@ static int resolve_single_call(cbm_pipeline_ctx_t *ctx, CBMCall *call, const CBM
                                                res.qualified_name)) {
             res = (cbm_resolution_t){0};
         }
+        /* MUST match pass_parallel.c. */
+        cbm_script_trust_imported_name(lang, call->callee_name, imports, &res);
     }
     /* `p->open(fd)`: the registry does not split a callee on the arrow, and a
      * member is not a name it could resolve anyway. The object's type decides,

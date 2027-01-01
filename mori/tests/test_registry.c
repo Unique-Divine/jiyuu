@@ -1011,6 +1011,62 @@ TEST(resolve_import_map_suffix_of_one_value) {
     PASS();
 }
 
+/* One known import halves each guess that no import reaches. That is no reason to
+ * doubt a name of the same file, or one that the file imports. */
+TEST(resolve_unique_name_of_a_script_keeps_its_confidence) {
+    cbm_registry_t *r = cbm_registry_new();
+    cbm_registry_add(r, "stepOnce", "p.app.use.Runner.stepOnce", "Method", false);
+    cbm_registry_add(r, "Runner", "p.app.use.Runner", "Class", false);
+    cbm_registry_add(r, "near", "p.far.away.near", "Function", false);
+    /* `app/index.ts` has the symbols `p.app.name`, and so has `app/beside.ts` below it. */
+    cbm_registry_add(r, "Entry", "p.app.Entry", "Class", false);
+    cbm_registry_add(r, "begin", "p.app.Entry.begin", "Method", false);
+    cbm_registry_add(r, "helper", "p.app.helper", "Function", false);
+    cbm_registry_add(r, "other", "p.app.beside.other", "Function", false);
+    const char *keys[] = {"known"};
+    const char *vals[] = {"p.lib.known"};
+    cbm_resolution_t res = cbm_registry_resolve_call_lang(r, "this.stepOnce", "p.app.use", keys,
+                                                          vals, 1, CBM_LANG_TYPESCRIPT);
+    ASSERT_STR_EQ(res.strategy, "unique_name");
+    ASSERT_TRUE(res.confidence > 0.74 && res.confidence < 0.76);
+    res = cbm_registry_resolve_call_lang(r, "this.stepOnce", "p.app.use", keys, vals, 1,
+                                         CBM_LANG_PYTHON);
+    ASSERT_TRUE(res.confidence < 0.4);
+
+    static const struct {
+        const char *callee;
+        double want;
+    } index[] = {{"this.begin", 0.75}, {"self.begin", 0.75}, {"helper", 0.75}, {"other", 0.375}};
+    for (size_t i = 0; i < sizeof(index) / sizeof(index[0]); i++) {
+        res = cbm_registry_resolve_call_lang(r, index[i].callee, "p.app.index", keys, vals, 1,
+                                             CBM_LANG_TYPESCRIPT);
+        ASSERT_TRUE(res.confidence > index[i].want - 0.01);
+        ASSERT_TRUE(strcmp(index[i].callee, "other") != 0 || res.confidence < 0.4);
+    }
+
+    CBMImport other = {.local_name = "fetch", .module_path = "@acme/kit"};
+    CBMImport renamed = {.local_name = "near", .member = "within", .module_path = "@acme/kit"};
+    CBMImport named = {.local_name = "near", .member = "near", .module_path = "@acme/kit"};
+    const struct {
+        CBMImport *import;
+        CBMLanguage lang;
+        bool full;
+    } rows[] = {{&other, CBM_LANG_TYPESCRIPT, false},
+                {&renamed, CBM_LANG_TYPESCRIPT, false},
+                {&named, CBM_LANG_TYPESCRIPT, true},
+                {&named, CBM_LANG_PYTHON, false}};
+    for (size_t i = 0; i < sizeof(rows) / sizeof(rows[0]); i++) {
+        CBMImportArray imports = {.items = rows[i].import, .count = 1, .cap = 1};
+        res = cbm_registry_resolve_call_lang(r, "near", "p.app.use", keys, vals, 1,
+                                             CBM_LANG_TYPESCRIPT);
+        ASSERT_TRUE(res.confidence < 0.4);
+        cbm_script_trust_imported_name(rows[i].lang, "near", &imports, &res);
+        ASSERT_EQ(res.confidence > 0.74, rows[i].full);
+    }
+    cbm_registry_free(r);
+    PASS();
+}
+
 /* ── Import reachability tests ────────────────────────────────── */
 
 TEST(resolve_is_import_reachable) {
@@ -4111,6 +4167,7 @@ SUITE(registry) {
     RUN_TEST(resolve_caps_unresolvably_ambiguous_names);
     RUN_TEST(resolve_import_map_suffix);
     RUN_TEST(resolve_import_map_suffix_of_one_value);
+    RUN_TEST(resolve_unique_name_of_a_script_keeps_its_confidence);
     /* Import reachability */
     RUN_TEST(resolve_is_import_reachable);
     RUN_TEST(resolve_import_reachable_prefix);

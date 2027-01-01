@@ -3997,6 +3997,8 @@ static void resolve_file_calls(resolve_ctx_t *rc, resolve_worker_state_t *ws, CB
                                                 rc->project_name, res.qualified_name))) {
             res = (cbm_resolution_t){0};
         }
+        /* MUST match pass_calls.c. */
+        cbm_script_trust_imported_name(lang, call->callee_name, &result->imports, &res);
         atomic_fetch_add_explicit(&rc->time_ns_rc_hint, extract_now_ns() - _rc_t0,
                                   memory_order_relaxed);
 

@@ -758,6 +758,12 @@ bool cbm_go_is_std_path(const char *path);
  * of a package has the name of the last part of its path. This holds without a go.mod. */
 bool cbm_go_import_can_hold(const char *import_path, const char *file_path);
 
+/* A guess by unique name has half its confidence if no known import reaches the target. In a script
+ * file that imports the called name itself, the guess is right, so this gives the full confidence
+ * back. The caller drops a name from outside of the project (cbm_suppress_external_import_call). */
+void cbm_script_trust_imported_name(CBMLanguage lang, const char *callee_name,
+                                    const CBMImportArray *imports, cbm_resolution_t *res);
+
 /* Does the file import the callee, or the Go package in front of it, from outside of
  * the project, so that this guess at a project function is wrong? */
 bool cbm_suppress_external_import_call(bool is_go, const char *callee_name,
