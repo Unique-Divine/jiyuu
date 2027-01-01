@@ -4123,23 +4123,27 @@ static int find_jvm_modifiers(TSNode node, CBMLanguage lang, TSNode *out, int ma
     return cbm_find_children_by_kind(node, wrapper, out, max);
 }
 
+static bool kotlin_is_private(TSNode node, const char *source) {
+    TSNode modifiers = cbm_find_child_by_kind(node, "modifiers");
+    if (ts_node_is_null(modifiers)) {
+        return false;
+    }
+    TSNode visibility = cbm_find_child_by_kind(modifiers, "visibility_modifier");
+    if (ts_node_is_null(visibility)) {
+        return false;
+    }
+    uint32_t start = ts_node_start_byte(visibility);
+    size_t len = ts_node_end_byte(visibility) - start;
+    return len == strlen("private") && strncmp(source + start, "private", len) == 0;
+}
+
 static void kotlin_set_visibility(TSNode node, const char *source, CBMDefinition *def) {
     TSNode parent = ts_node_parent(node);
     const char *kind = ts_node_is_null(parent) ? "" : ts_node_type(parent);
     /* An object with functions can parse as an expression with a lambda, so
      * this asks for the top level and not for a class body. */
     def->is_nested = strcmp(kind, "source_file") != 0 && strcmp(kind, "ERROR") != 0;
-    TSNode modifiers = cbm_find_child_by_kind(node, "modifiers");
-    if (ts_node_is_null(modifiers)) {
-        return;
-    }
-    TSNode visibility = cbm_find_child_by_kind(modifiers, "visibility_modifier");
-    if (ts_node_is_null(visibility)) {
-        return;
-    }
-    uint32_t start = ts_node_start_byte(visibility);
-    size_t len = ts_node_end_byte(visibility) - start;
-    def->is_private = len == strlen("private") && strncmp(source + start, "private", len) == 0;
+    def->is_private = kotlin_is_private(node, source);
 }
 
 extern const char *mori_kotlin_secondary_constructor(CBMArena *arena, TSNode node,
@@ -4202,6 +4206,7 @@ static void kotlin_set_types(CBMExtractCtx *ctx, TSNode node, CBMDefinition *def
     }
     size_t len = (size_t)ctx->source_len;
     def->usings = mori_kotlin_type_imports(ctx->arena, node, ctx->source, len);
+    def->companion_of = cbm_kotlin_companion_of(ctx, node);
     if (strcmp(def->label, "Variable") == 0) {
         mori_kotlin_declared_type(ctx->arena, node, ctx->source, len, &def->declared_type,
                                   &def->receiver);
@@ -8323,11 +8328,8 @@ static void extract_class_def(CBMExtractCtx *ctx, TSNode node, const CBMLangSpec
             break;
         }
     }
-    if (ts_node_is_null(name_node)) {
-        return;
-    }
-
-    char *name = cbm_node_text(a, name_node, ctx->source);
+    char *name = ts_node_is_null(name_node) ? cbm_kotlin_companion_name(ctx, node)
+                                            : cbm_node_text(a, name_node, ctx->source);
     if (!name || !name[0]) {
         return;
     }
@@ -8346,8 +8348,10 @@ static void emit_class_def(CBMExtractCtx *ctx, TSNode node, const CBMLangSpec *s
     // Top-level classes use the language-aware module QN so Java/Go don't double
     // the filename stem (Java `Outer` in Outer.java -> proj.Outer, not
     // proj.Outer.Outer); the nested prefix then yields proj.Outer.Inner.
-    const char *class_qn;
-    if (ctx->enclosing_class_qn) {
+    const char *class_qn = cbm_kotlin_companion_qn(ctx, node);
+    if (class_qn) {
+        /* A companion object is always known by its class. */
+    } else if (ctx->enclosing_class_qn) {
         class_qn = cbm_arena_sprintf(a, "%s.%s", ctx->enclosing_class_qn, name);
     } else {
         class_qn = cbm_fqn_compute_source_lang(a, ctx->project, ctx->rel_path, name, ctx->language);
@@ -8503,7 +8507,12 @@ static void emit_class_def(CBMExtractCtx *ctx, TSNode node, const CBMLangSpec *s
     fence_fields_named_like_methods(ctx, methods_from, fields_from);
 
     // Extract class-level variables (field declarations not already Fields)
-    extract_class_variables(ctx, node, class_qn, spec, fields_from);
+    if (!cbm_kotlin_companion_name(ctx, node) ||
+        !ts_node_is_null(cbm_find_child_by_kind(node, "type_identifier"))) {
+        /* The properties of a companion without a name are not stored. They would compete, by name
+         * alone, with a function: `private val Key = Key("a")`. */
+        extract_class_variables(ctx, node, class_qn, spec, fields_from);
+    }
 
     if (ctx->language == CBM_LANG_PYTHON) {
         extract_py_field_types(ctx, node, class_qn);
@@ -8976,6 +8985,7 @@ static void push_method_def(CBMExtractCtx *ctx, TSNode child, TSNode class_node,
         if (ctx->language == CBM_LANG_KOTLIN) {
             kotlin_set_arg_range(a, params, ctx->source, &def);
             kotlin_set_types(ctx, child, &def);
+            def.is_private = kotlin_is_private(child, ctx->source);
         }
     }
 
@@ -10546,8 +10556,9 @@ static void extract_js_vars(CBMExtractCtx *ctx, TSNode node, CBMArena *a) {
                  * definition — extract_imports records local_name="foo". A
                  * Variable node here shadows call resolution onto the alias
                  * and orphans the imported callee (#871); ESM `import`
-                 * bindings emit no Variable either. Destructured requires
-                 * keep theirs: the import row only records the module. */
+                 * bindings emit no Variable either. Names taken out of
+                 * require() keep theirs: `module.exports = { a }` passes them on,
+                 * and calls go to the import row of the name first. */
                 if (is_require) {
                     continue;
                 }

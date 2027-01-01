@@ -950,6 +950,177 @@ TEST(resolve_import_map_suffix) {
     PASS();
 }
 
+/* `import { x }` gives one value: `x.m()` reaches `m` only in a file or class called
+ * `x`, in a file that declares `x`, or in the only class of the imported file that has it. `import
+ * * as x` gives all that the file passes on. Other languages are as before. */
+TEST(resolve_import_map_suffix_of_one_value) {
+    static const struct {
+        const char *name, *qn, *label;
+        bool is_test;
+    } defs[] = {{"error", "p.server.store.StoreLogger.error", "Method", false},
+                {"error", "p.far.error", "Function", false},
+                {"parse", "p.server.test.parse", "Function", true},
+                {"parse", "p.far.parse", "Function", false},
+                {"make", "p.server.Anvil.make", "Method", false},
+                {"make", "p.server.Forge.make", "Method", false},
+                {"signOut", "p.server.Client.signOut", "Method", false},
+                {"Builder", "p.server.parts.Builder", "Class", false},
+                {"sign", "p.server.jwt.sign", "Function", false},
+                {"pick", "p.server.web.pick", "Function", false},
+                {"grab", "p.server.index.ios.Media.grab", "Method", false},
+                {"stop", "p.server.deep.Worker.stop", "Method", false},
+                {"near", "p.server.in.one.near", "Function", false},
+                {"pick", "p.server.in.one.pick", "Variable", false},
+                {"turn", "p.server.in.two.Act.turn", "Method", false},
+                {"lever", "p.server.in.two.lever", "Variable", false},
+                {"bend", "p.server.in.two.Lid.bend", "Method", false},
+                {"lid", "p.server.in.two.lid", "Variable", false},
+                {"reply", "p.server.mocks.model.Model.reply", "Method", true},
+                {"model", "p.server.mocks.model.model", "Variable", true},
+                {"greet", "p.server.mocks.model.greet", "Function", true},
+                {"roll", "p.server.Drum.roll", "Method", true},
+                {"band", "p.server.band", "Variable", true},
+                {"Fake", "p.server.mocks.Fake", "Class", true},
+                {"greet", "p.server.mocks.Fake.greet", "Method", true},
+                {"bend", "p.server.in.two.Act.bend", "Method", false},
+                {"bend", "p.server.in.two.Arm.bend", "Method", false},
+                {"Arm", "p.server.in.two.Arm", "Class", false},
+                {"read", "p.server.in.Act.read", "Function", false},
+                {"book", "p.server.in.book", "Variable", false}};
+    cbm_registry_t *r = cbm_registry_new();
+    for (size_t i = 0; i < sizeof(defs) / sizeof(defs[0]); i++) {
+        cbm_registry_add(r, defs[i].name, defs[i].qn, defs[i].label, defs[i].is_test);
+    }
+    static const struct {
+        const char *local, *callee, *want;
+    } rows[] = {{"logger", "logger.error", NULL},
+                {"schema", "schema.parse", NULL},
+                {"tool", "tool.make", NULL},
+                {"Forge", "Forge.make", "p.server.Forge.make"},
+                {"client", "client.signOut", "p.server.Client.signOut"},
+                {"v1", "v1.Builder", "p.server.parts.Builder"},
+                {"Jwt", "Jwt.sign", "p.server.jwt.sign"},
+                {"Asset", "Asset.pick", "p.server.web.pick"},
+                {"Asset", "Asset.grab", "p.server.index.ios.Media.grab"},
+                {"server", "server.stop", "p.server.deep.Worker.stop"},
+                {"pick", "pick.near", "p.server.in.one.near"},
+                {"grip", "grip.near", NULL},
+                {"lever", "lever.turn", "p.server.in.two.Act.turn"},
+                {"grip", "grip.turn", NULL},
+                {"lever", "lever.bend", NULL},
+                {"lid", "lid.bend", "p.server.in.two.Lid.bend"},
+                {"model", "model.reply", "p.server.mocks.model.Model.reply"},
+                {"model", "model.greet", "p.server.mocks.model.greet"},
+                {"band", "band.roll", "p.server.Drum.roll"},
+                {"grip", "grip.roll", NULL},
+                {"grip", "grip.reply", NULL},
+                {"Fake", "Fake.greet", NULL},
+                {"Arm", "Arm.bend", "p.server.in.two.Arm.bend"},
+                {"Arm", "Arm.turn", NULL},
+                {"book", "book.read", NULL}};
+    const char *vals[] = {"p.server"};
+    for (size_t i = 0; i < sizeof(rows) / sizeof(rows[0]); i++) {
+        const char *keys[] = {rows[i].local};
+        CBMImport import = {.local_name = rows[i].local, .module_path = "./server"};
+        CBMImportArray imports = {.items = &import, .count = 1, .cap = 1};
+        for (int form = 0; form < 3; form++) { /* { x }, x, * as x */
+            import.member = form == 0 ? rows[i].local : NULL;
+            import.is_default = form == 1;
+            cbm_resolution_t res =
+                cbm_registry_resolve_call_scoped(r, rows[i].callee, "p.app.use", keys, vals, 1,
+                                                 CBM_LANG_TYPESCRIPT, NULL, false, &imports);
+            bool below = res.strategy && strcmp(res.strategy, "import_map_suffix") == 0;
+            ASSERT_EQ(below, form == 2 || rows[i].want != NULL);
+            if (form < 2 && below) {
+                ASSERT_STR_EQ(res.qualified_name, rows[i].want);
+            }
+        }
+        import.member = rows[i].local;
+        import.is_default = false;
+        cbm_resolution_t res = cbm_registry_resolve_call_scoped(
+            r, rows[i].callee, "p.app.use", keys, vals, 1, CBM_LANG_PYTHON, NULL, false, &imports);
+        ASSERT_STR_EQ(res.strategy, "import_map_suffix");
+    }
+    /* `import { pick as hold }`: the file declares `pick`. */
+    const char *keys[] = {"hold"};
+    CBMImport import = {.local_name = "hold", .module_path = "./server", .member = "pick"};
+    CBMImportArray imports = {.items = &import, .count = 1, .cap = 1};
+    cbm_resolution_t res = cbm_registry_resolve_call_scoped(
+        r, "hold.near", "p.app.use", keys, vals, 1, CBM_LANG_TYPESCRIPT, NULL, false, &imports);
+    ASSERT_STR_EQ(res.qualified_name, "p.server.in.one.near");
+    cbm_registry_free(r);
+    PASS();
+}
+
+/* One known import halves each guess that no import reaches. That is no reason to
+ * doubt a name of the same file, or one that the file imports. */
+TEST(resolve_unique_name_of_a_script_keeps_its_confidence) {
+    cbm_registry_t *r = cbm_registry_new();
+    cbm_registry_add(r, "stepOnce", "p.app.use.Runner.stepOnce", "Method", false);
+    cbm_registry_add(r, "Runner", "p.app.use.Runner", "Class", false);
+    cbm_registry_add(r, "near", "p.far.away.near", "Function", false);
+    cbm_registry_add(r, "fixed", "p.far.test.globals.fixed", "Function", true);
+    /* `app/index.ts` has the symbols `p.app.name`, and so has `app/beside.ts` below it. */
+    cbm_registry_add(r, "Entry", "p.app.Entry", "Class", false);
+    cbm_registry_add(r, "begin", "p.app.Entry.begin", "Method", false);
+    cbm_registry_add(r, "helper", "p.app.helper", "Function", false);
+    cbm_registry_add(r, "other", "p.app.beside.other", "Function", false);
+    const char *keys[] = {"known"};
+    const char *vals[] = {"p.lib.known"};
+    cbm_resolution_t res = cbm_registry_resolve_call_lang(r, "this.stepOnce", "p.app.use", keys,
+                                                          vals, 1, CBM_LANG_TYPESCRIPT);
+    ASSERT_STR_EQ(res.strategy, "unique_name");
+    ASSERT_TRUE(res.confidence > 0.74 && res.confidence < 0.76);
+    res = cbm_registry_resolve_call_lang(r, "this.stepOnce", "p.app.use", keys, vals, 1,
+                                         CBM_LANG_PYTHON);
+    ASSERT_TRUE(res.confidence < 0.4);
+
+    static const struct {
+        const char *callee;
+        double want;
+    } index[] = {{"this.begin", 0.75}, {"self.begin", 0.75}, {"helper", 0.75}, {"other", 0.375}};
+    for (size_t i = 0; i < sizeof(index) / sizeof(index[0]); i++) {
+        res = cbm_registry_resolve_call_lang(r, index[i].callee, "p.app.index", keys, vals, 1,
+                                             CBM_LANG_TYPESCRIPT);
+        ASSERT_TRUE(res.confidence > index[i].want - 0.01);
+        ASSERT_TRUE(strcmp(index[i].callee, "other") != 0 || res.confidence < 0.4);
+    }
+
+    CBMImport other = {.local_name = "fetch", .module_path = "@acme/kit"};
+    CBMImport renamed = {.local_name = "near", .member = "within", .module_path = "@acme/kit"};
+    CBMImport named = {.local_name = "near", .member = "near", .module_path = "@acme/kit"};
+    const struct {
+        CBMImport *import;
+        CBMLanguage lang;
+        bool full;
+    } rows[] = {{&other, CBM_LANG_TYPESCRIPT, false},
+                {&renamed, CBM_LANG_TYPESCRIPT, false},
+                {&named, CBM_LANG_TYPESCRIPT, true},
+                {&named, CBM_LANG_PYTHON, false}};
+    for (size_t i = 0; i < sizeof(rows) / sizeof(rows[0]); i++) {
+        CBMImportArray imports = {.items = rows[i].import, .count = 1, .cap = 1};
+        res = cbm_registry_resolve_call_lang(r, "near", "p.app.use", keys, vals, 1,
+                                             CBM_LANG_TYPESCRIPT);
+        ASSERT_TRUE(res.confidence < 0.4);
+        cbm_script_trust_imported_name(r, rows[i].lang, "near", &imports, false, &res);
+        ASSERT_EQ(res.confidence > 0.74, rows[i].full);
+    }
+
+    /* Only a test may trust a name of a test. */
+    CBMImport fixed = {.local_name = "fixed", .member = "fixed", .module_path = "@acme/kit"};
+    CBMImportArray imports = {.items = &fixed, .count = 1, .cap = 1};
+    for (int test = 0; test < 2; test++) {
+        res = cbm_registry_resolve_call_lang(r, "fixed", "p.app.use", keys, vals, 1,
+                                             CBM_LANG_TYPESCRIPT);
+        ASSERT_STR_EQ(res.strategy, "unique_name");
+        ASSERT_TRUE(res.confidence < 0.4);
+        cbm_script_trust_imported_name(r, CBM_LANG_TYPESCRIPT, "fixed", &imports, test == 1, &res);
+        ASSERT_EQ(res.confidence > 0.74, test == 1);
+    }
+    cbm_registry_free(r);
+    PASS();
+}
+
 /* ── Import reachability tests ────────────────────────────────── */
 
 TEST(resolve_is_import_reachable) {
@@ -1500,6 +1671,41 @@ TEST(name_guess_vetoed_across_languages) {
     ASSERT_TRUE(cbm_registry_name_guess_vetoed(r, CBM_LANG_JAVASCRIPT, &imp));
     ASSERT_FALSE(cbm_registry_name_guess_vetoed(r, CBM_LANG_PYTHON, &imp));
     cbm_registry_free(r);
+    PASS();
+}
+
+/* `price` of shop.ts, shop.py and shop.go is one entry. Callers of all three languages can
+ * mean it, whatever file came first. A definition in an unknown language adds no caller. */
+TEST(name_of_several_languages_fits_each) {
+    static const struct {
+        const char *label;
+        CBMLanguage lang;
+    } files[] = {{"Variable", CBM_LANG_TYPESCRIPT},
+                 {"Function", CBM_LANG_PYTHON},
+                 {"Function", CBM_LANG_GO}};
+    enum { FILES = sizeof(files) / sizeof(files[0]) };
+    for (int first = 0; first < FILES; first++) {
+        for (int step = 1; step < FILES; step++) {
+            cbm_registry_t *r = cbm_registry_new();
+            for (int i = 0; i < FILES; i++) {
+                int f = (first + i * step) % FILES;
+                cbm_registry_add_lang(r, "price", "proj.shop.price", files[f].label, files[f].lang,
+                                      false);
+            }
+            cbm_registry_add_lang(r, "price", "proj.shop.price", "Function", CBM_LANG_COUNT, false);
+            cbm_registry_add_lang(r, "pay", "proj.shop.pay", "Function", CBM_LANG_PYTHON, false);
+            cbm_resolution_t res = {"proj.shop.price", "unique_name", 0.75, 1};
+            for (int f = 0; f < FILES; f++) {
+                ASSERT_FALSE(cbm_registry_name_guess_vetoed(r, files[f].lang, &res));
+            }
+            ASSERT_FALSE(cbm_registry_name_guess_vetoed(r, CBM_LANG_VUE, &res));
+            ASSERT_TRUE(cbm_registry_name_guess_vetoed(r, CBM_LANG_JAVA, &res));
+            res.qualified_name = "proj.shop.pay";
+            ASSERT_FALSE(cbm_registry_name_guess_vetoed(r, CBM_LANG_PYTHON, &res));
+            ASSERT_TRUE(cbm_registry_name_guess_vetoed(r, CBM_LANG_TYPESCRIPT, &res));
+            cbm_registry_free(r);
+        }
+    }
     PASS();
 }
 
@@ -2078,6 +2284,8 @@ TEST(script_local_function_is_found_in_its_own_file_only) {
         {"Function", "done", "p.job.done", "src/job.js", 3, 5, CBM_LANG_JAVASCRIPT, false},
         {"Function", "start", "p.ui.start", "src/ui/index.ts", 1, 9, CBM_LANG_TYPESCRIPT, true},
         {"Function", "stop", "p.ui.stop", "src/ui/index.ts", 2, 4, CBM_LANG_TYPESCRIPT, false},
+        {"Function", "bar", "p.site.menu.bar", ".site/menu.ts", 1, 9, CBM_LANG_TYPESCRIPT, true},
+        {"Function", "lift", "p.site.menu.lift", ".site/menu.ts", 2, 4, CBM_LANG_TYPESCRIPT, false},
         /* Another file with the same lines, one line shared by two functions,
          * and another language. */
         {"Function", "other", "p.other.other", "src/other.ts", 3, 4, CBM_LANG_TYPESCRIPT, true},
@@ -2113,7 +2321,8 @@ TEST(script_local_function_is_found_in_its_own_file_only) {
         ASSERT_STR_EQ(res.qualified_name, defs[i].qn);
     }
     /* Its own file finds it. The names in `ui/index.ts` leave out `index`. */
-    static const char *const own[][2] = {{"describe", "p.card"}, {"stop", "p.ui.index"}};
+    static const char *const own[][2] = {
+        {"describe", "p.card"}, {"stop", "p.ui.index"}, {"lift", "p..site.menu"}};
     for (size_t i = 0; i < sizeof(own) / sizeof(own[0]); i++) {
         cbm_resolution_t res = cbm_registry_resolve(r, own[i][0], own[i][1], keys, vals, 1);
         ASSERT_NOT_NULL(res.qualified_name);
@@ -2123,6 +2332,8 @@ TEST(script_local_function_is_found_in_its_own_file_only) {
     for (size_t i = 0; i < sizeof(other_file) / sizeof(other_file[0]); i++) {
         ASSERT_NULL(cbm_registry_resolve(r, "stop", other_file[i], keys, vals, 1).qualified_name);
     }
+    ASSERT_NULL(cbm_registry_resolve(r, "lift", "p..site.menus", keys, vals, 1).qualified_name);
+    ASSERT_NULL(cbm_registry_resolve(r, "lift", "p..site", keys, vals, 1).qualified_name);
     /* A veto, not a removal: with two candidates the qualified call still
      * picks the method, and the next guess does not move up. */
     cbm_registry_add_lang(r, "describe", "p.api.API.describe", "Method", CBM_LANG_TYPESCRIPT,
@@ -4009,6 +4220,8 @@ SUITE(registry) {
     RUN_TEST(resolve_suffix_match);
     RUN_TEST(resolve_caps_unresolvably_ambiguous_names);
     RUN_TEST(resolve_import_map_suffix);
+    RUN_TEST(resolve_import_map_suffix_of_one_value);
+    RUN_TEST(resolve_unique_name_of_a_script_keeps_its_confidence);
     /* Import reachability */
     RUN_TEST(resolve_is_import_reachable);
     RUN_TEST(resolve_import_reachable_prefix);
@@ -4034,6 +4247,7 @@ SUITE(registry) {
     RUN_TEST(cross_language_suffix_match_drops_py_vs_js);
     RUN_TEST(lang_resolution_compatible_families);
     RUN_TEST(name_guess_vetoed_across_languages);
+    RUN_TEST(name_of_several_languages_fits_each);
     RUN_TEST(same_module_vetoed_across_languages);
     RUN_TEST(cross_language_config_caller_drops_unique_name_too);
     RUN_TEST(registry_tie_break_is_independent_of_registration_order);

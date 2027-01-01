@@ -4,8 +4,9 @@ use std::ffi::{c_char, c_void};
 use std::ptr::null;
 
 use crate::go_eval::native::{Type, cbm_type_unknown};
-use crate::native_tree::RawNode;
+use crate::native_tree::{BorrowedNode, RawNode};
 use crate::node_helpers::cbm_node_text;
+use crate::require_names;
 use crate::ts_expression::cbm_type_object_lit;
 use crate::ts_relater::{Shape, TEMPLATE, TUPLE, ViewType};
 use crate::ts_type_text::ffi::mark_written;
@@ -124,6 +125,16 @@ impl Bindings<'_> {
             let Some(name) = node.field(c"name") else {
                 return;
             };
+            // A name taken out of `require(…)` is an import, as after `import`.
+            let source = std::slice::from_raw_parts(
+                self.input.source.cast(),
+                node.range().end,
+            );
+            let taken =
+                require_names::names(BorrowedNode::from_root(&node), source);
+            if !taken.is_empty() {
+                return;
+            }
             let declared = node
                 .field(c"type")
                 .and_then(|annotation| annotation.named_children().next())

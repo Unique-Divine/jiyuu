@@ -2,6 +2,7 @@
 //! files can import it by such a name, so they are read again.
 
 use crate::closure_names::{DEFINITION, ENTRY, FILE, FIRST_FILE, MODULE};
+use crate::import_path::stem;
 use serde_json::Value;
 use std::ffi::{CStr, c_int};
 
@@ -88,8 +89,34 @@ fn path_names(
     None
 }
 
+/// Does a path in the manifest name the file? `dist/hue.js` stands for
+/// `src/hue.ts` too, and `dist/*-part.js` for `src/low-part.ts`. A `*` alone is
+/// written out by the importer.
+fn lists(manifest: &Value, file: &[u8]) -> bool {
+    match manifest {
+        Value::String(path) => {
+            let listed = stem(base(path.as_bytes()));
+            let name = stem(file);
+            match listed.iter().position(|&b| b == b'*') {
+                None => listed == name,
+                Some(at) => {
+                    let (start, end) = (&listed[..at], &listed[at + 1..]);
+                    listed.len() > 1
+                        && name.len() >= listed.len()
+                        && name.starts_with(start)
+                        && name.ends_with(end)
+                }
+            }
+        }
+        Value::Array(items) => items.iter().any(|item| lists(item, file)),
+        Value::Object(fields) => fields.values().any(|item| lists(item, file)),
+        _ => false,
+    }
+}
+
 /// Names under which code can import the file without writing its path: a path
 /// alias, and the name of a package that lists the file or is entered by it.
+/// The folder `src` of a package is its entry if the listed file is built.
 fn package_names(
     change: &Change,
     base: &[u8],
@@ -109,14 +136,25 @@ fn package_names(
         .rev()
         .filter(|&end| end == 0 || path[end - 1] == b'/');
     for end in folders {
-        let manifest = read(&[&path[..end], b"package.json"].concat());
-        let lists = |text: &Vec<u8>| {
-            is_entry || text.windows(base.len()).any(|part| part == base)
+        let Some(text) = read(&[&path[..end], b"package.json"].concat()) else {
+            continue;
         };
-        let manifest = manifest
-            .filter(lists)
-            .and_then(|text| serde_json::from_slice::<Value>(&text).ok());
-        if let Some(name) = manifest.as_ref().and_then(|m| m["name"].as_str()) {
+        let Ok(manifest) = serde_json::from_slice::<Value>(&text) else {
+            continue;
+        };
+        let first_source = || {
+            path[end..].starts_with(b"src/")
+                && !change
+                    .others
+                    .iter()
+                    .any(|other| other.starts_with(&path[..end + 4]))
+        };
+        if let Some(name) = manifest["name"].as_str()
+            && (is_entry
+                || text.windows(base.len()).any(|part| part == base)
+                || lists(&manifest, base)
+                || first_source())
+        {
             put(name.as_bytes(), MODULE);
         }
     }
@@ -136,48 +174,16 @@ fn bound_names(surface: &[u8], put: Put) {
 mod ffi {
     use super::{Change, Language, bound_names, path_names};
     use crate::delta_rows_ffi::{bytes, list};
+    use crate::path_alias::ffi::{Aliases, rows};
     use crate::settings::ffi::path;
+    use crate::source_text::source_text;
     use std::ffi::{CString, c_char, c_int, c_void};
     use std::fs::File;
     use std::io::Read;
     use std::ptr::null;
-    use std::slice::from_raw_parts;
 
     /// A larger manifest is not read.
     const LARGEST: u64 = 16 << 20;
-
-    /// Layout of `cbm_path_alias_t` in `path_alias.h`.
-    #[repr(C)]
-    struct Alias {
-        alias_prefix: *const c_char,
-        alias_suffix: *const c_char,
-        target_prefix: *const c_char,
-        target_suffix: *const c_char,
-        has_wildcard: bool,
-    }
-
-    /// Layout of `cbm_path_alias_map_t`.
-    #[repr(C)]
-    struct Map {
-        entries: *const Alias,
-        count: c_int,
-        base_url: *const c_char,
-    }
-
-    /// Layout of `cbm_path_alias_scope_t`.
-    #[repr(C)]
-    struct Scope {
-        dir_prefix: *const c_char,
-        source_rel_path: *const c_char,
-        map: *const Map,
-    }
-
-    /// Layout of `cbm_path_alias_collection_t`.
-    #[repr(C)]
-    struct Aliases {
-        scopes: *const Scope,
-        count: c_int,
-    }
 
     #[repr(C)]
     struct PathChange {
@@ -192,16 +198,6 @@ mod ffi {
 
     type PutName =
         unsafe extern "C" fn(*mut c_void, *const c_char, usize, c_int);
-
-    /// # Safety
-    /// `rows` points to `count` rows that live as long as the result.
-    unsafe fn rows<'a, T>(rows: *const T, count: c_int) -> &'a [T] {
-        if rows.is_null() || count <= 0 {
-            return &[];
-        }
-        // SAFETY: the caller upholds it.
-        unsafe { from_raw_parts(rows, count as usize) }
-    }
 
     /// The reason why a repair cannot follow the change, or null.
     #[unsafe(no_mangle)]
@@ -232,7 +228,8 @@ mod ffi {
                 let file = File::open(path(&file(rel))?).ok()?;
                 let mut text = Vec::new();
                 file.take(LARGEST + 1).read_to_end(&mut text).ok()?;
-                (text.len() as u64 <= LARGEST).then_some(text)
+                (text.len() as u64 <= LARGEST)
+                    .then(|| source_text(&text).into_owned())
             };
             let exists =
                 |rel: &[u8]| path(&file(rel)).is_some_and(|file| file.exists());
@@ -373,6 +370,45 @@ mod tests {
             Language::Script,
             &[("index.js", FIRST_FILE), ("index", ENTRY), ("shop", MODULE)],
         );
+    }
+
+    #[test]
+    fn a_source_gives_the_name_of_its_package() {
+        let gives = |path: &str, manifest: &str, others: &[&[u8]]| {
+            let change = Change {
+                path: path.as_bytes(),
+                deleted: false,
+                language: Language::Script,
+                others,
+                aliases: &[],
+            };
+            let read = |path: &[u8]| {
+                (path == b"kit/package.json").then(|| {
+                    format!(r#"{{"name":"@acme/kit",{manifest}}}"#).into()
+                })
+            };
+            let mut found = false;
+            path_names(&change, &read, &|_| false, &mut |name, _| {
+                found |= name == b"@acme/kit";
+            });
+            found
+        };
+        let built = r#""main":"dist/main.js""#;
+        let exports = r#""exports":{"./hue":{"types":"./dist/tint.d.ts"},
+            "./x/*":"./dist/x/*.js","./y/*":["./dist/y/*-part.js"]}"#;
+        let known: &[&[u8]] = &[b"kit/src/a.ts"];
+        for (path, manifest, others, expected) in [
+            ("kit/src/main.ts", built, known, true),
+            ("kit/src/other.ts", built, known, false),
+            ("kit/src/other.ts", built, &[][..], true),
+            ("kit/lib/other.ts", built, &[], false),
+            ("kit/src/tint.tsx", exports, known, true),
+            ("kit/src/y/low-part.ts", exports, known, true),
+            ("kit/src/y/-par.ts", exports, known, false),
+            ("kit/src/x/low.ts", exports, known, false),
+        ] {
+            assert_eq!(gives(path, manifest, others), expected, "{path}");
+        }
     }
 
     #[test]

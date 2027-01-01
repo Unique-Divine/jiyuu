@@ -33,17 +33,6 @@ _Static_assert(CBM_RESOLVED_INVOCATION == 0 && CBM_RESOLVED_CALL_REFERENCE == 1,
                "Go resolver call kind");
 _Static_assert(CBM_SOURCE_ORIGIN_RAW == 0, "Go resolver source origin");
 
-typedef bool (*GoEvalVisitType)(void *, const CBMRegisteredType *);
-
-void cbm_go_eval_visit_types(const CBMTypeRegistry *reg, void *context, GoEvalVisitType visit) {
-    CBMTypeShortIter types;
-    cbm_registry_all_types_chain(reg, &types);
-    for (int i = cbm_type_short_iter_next(&types); i >= 0; i = cbm_type_short_iter_next(&types)) {
-        if (!visit(context, &types.reg->types[i]))
-            break;
-    }
-}
-
 /* Copy names and lists from Rust before native code consumes them. Counts
  * let MemorySanitizer mark only bytes written by the Rust evaluator. */
 const char *cbm_go_eval_copy_name(CBMArena *arena, const unsigned char *data, size_t len) {

@@ -11,6 +11,7 @@
  *
  * Depends on: pass_definitions having populated the registry and graph buffer
  */
+#include "foundation/source_text.h"
 #include "foundation/constants.h"
 #include "foundation/mem_core.h"
 #include "foundation/str_util.h" // cbm_json_escape
@@ -67,6 +68,10 @@ static char *read_file(const char *path, int *out_len) {
         nread = (size_t)size;
     }
     memset(buf + nread, 0, CBM_TS_LOOKAHEAD_PAD);
+    buf = cbm_source_text(CBM_MEM_CLASS_SEMANTIC, buf, &nread, CBM_TS_LOOKAHEAD_PAD);
+    if (!buf) {
+        return NULL;
+    }
     *out_len = (int)nread;
     return buf;
 }
@@ -249,11 +254,20 @@ static bool fp_ends_with(const char *fp, const char *suffix) {
     return fplen >= sflen && strcmp(fp + fplen - sflen, suffix) == 0;
 }
 
-/* Info about one interface method (name + node ID). */
+/* Info about one interface method. */
 typedef struct {
     const char *name;
     int64_t id;
+    const char *props; /* borrowed */
 } go_imethod_t;
+
+extern bool mori_go_can_implement(const char *method_props, const char *contract_props);
+
+/* A field can have the name of an interface method as well, but it is no method. */
+static bool go_method_fits(const cbm_gbuf_node_t *node, const go_imethod_t *imethod) {
+    return node && node->label && strcmp(node->label, "Method") == 0 &&
+           mori_go_can_implement(node->properties_json, imethod->props);
+}
 
 /* Check if class has all interface methods and create IMPLEMENTS + OVERRIDE edges. */
 static int check_go_class_implements(cbm_pipeline_ctx_t *ctx, const cbm_gbuf_node_t *cls,
@@ -288,7 +302,8 @@ static int check_go_class_implements(cbm_pipeline_ctx_t *ctx, const cbm_gbuf_nod
         /* (a) DEFINES_METHOD edge by name */
         for (int d = 0; d < cls_dm_count; d++) {
             const cbm_gbuf_node_t *cm = cbm_gbuf_find_by_id(ctx->gbuf, cls_dm[d]->target_id);
-            if (cm && cm->name && strcmp(cm->name, imethods[m].name) == 0) {
+            if (cm && cm->name && strcmp(cm->name, imethods[m].name) == 0 &&
+                go_method_fits(cm, &imethods[m])) {
                 found = cm;
                 break;
             }
@@ -298,9 +313,9 @@ static int check_go_class_implements(cbm_pipeline_ctx_t *ctx, const cbm_gbuf_nod
             char method_qn[CBM_SZ_512];
             snprintf(method_qn, sizeof(method_qn), "%s%s", prefix, imethods[m].name);
             found = cbm_gbuf_find_by_qn(ctx->gbuf, method_qn);
-        }
-        if (!found) {
-            return 0; /* struct does not satisfy the interface */
+            if (!go_method_fits(found, &imethods[m])) {
+                return 0; /* struct does not satisfy the interface */
+            }
         }
         matched[m] = found;
     }
@@ -498,7 +513,7 @@ int cbm_pipeline_implements_go(cbm_pipeline_ctx_t *ctx) {
         for (int j = 0; j < dm_count && im_count < CBM_SZ_128; j++) {
             const cbm_gbuf_node_t *m = cbm_gbuf_find_by_id(ctx->gbuf, dm_edges[j]->target_id);
             if (m && m->name) {
-                imethods[im_count++] = (go_imethod_t){m->name, m->id};
+                imethods[im_count++] = (go_imethod_t){m->name, m->id, m->properties_json};
             }
         }
         if (im_count == 0) {
@@ -712,10 +727,10 @@ static CBMFileResult *sem_get_or_extract(cbm_pipeline_ctx_t *ctx, int file_idx,
 /* The type or trait that an impl block names with `path`, or NULL when it is not clear. */
 static const cbm_gbuf_node_t *rust_impl_type(const cbm_pipeline_ctx_t *ctx, const cbm_gbuf_t *nodes,
                                              const char *rel, const CBMImplTrait *impl,
-                                             const char *path) {
+                                             const char *path, bool is_trait) {
     char file[CBM_SZ_1K];
     char name[CBM_SZ_1K];
-    if (!mori_rust_modules_written(ctx->rust_modules, rel, impl->module, path, file, name,
+    if (!mori_rust_modules_written(ctx->rust_modules, rel, impl->module, path, is_trait, file, name,
                                    sizeof(file))) {
         return NULL;
     }
@@ -736,9 +751,10 @@ int cbm_pipeline_rust_impl_edges(const cbm_pipeline_ctx_t *ctx, const cbm_gbuf_t
     int count = 0;
     for (int i = 0; ctx->rust_modules && i < result->impl_traits.count; i++) {
         const CBMImplTrait *impl = &result->impl_traits.items[i];
-        const cbm_gbuf_node_t *trait = rust_impl_type(ctx, nodes, rel, impl, impl->trait_name);
+        const cbm_gbuf_node_t *trait =
+            rust_impl_type(ctx, nodes, rel, impl, impl->trait_name, true);
         const cbm_gbuf_node_t *type =
-            trait ? rust_impl_type(ctx, nodes, rel, impl, impl->struct_name) : NULL;
+            trait ? rust_impl_type(ctx, nodes, rel, impl, impl->struct_name, false) : NULL;
         if (type && type->id != trait->id) {
             cbm_gbuf_insert_edge(edges, type->id, trait->id, "IMPLEMENTS", "{}");
             count++;

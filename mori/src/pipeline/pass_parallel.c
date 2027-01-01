@@ -10,6 +10,7 @@
  *
  * Depends on: worker_pool, graph_buffer (shared IDs + merge), extraction (cbm.h)
  */
+#include "foundation/source_text.h"
 #include "foundation/constants.h"
 
 enum {
@@ -275,7 +276,22 @@ static char *read_file(const char *path, int *out_len, long *out_size,
     size_t nread = fread(buf, SKIP_ONE, (size_t)size, f);
     (void)fclose(f);
     buf[nread] = '\0';
-    *out_len = (int)nread;
+    size_t text_len = nread;
+    buf = cbm_source_text(CBM_SOURCE_MALLOC, buf, &text_len, SKIP_ONE);
+    if (!buf) {
+        if (out_status) {
+            *out_status = CBM_READ_OOM;
+        }
+        return NULL;
+    }
+    if (nread > 0 && text_len == 0) {
+        free(buf);
+        if (out_status) {
+            *out_status = CBM_READ_BINARY;
+        }
+        return NULL;
+    }
+    *out_len = (int)text_len;
     return buf;
 }
 
@@ -941,8 +957,10 @@ static void pp_extract_file(extract_ctx_t *ec, int worker_id, int file_idx, int 
             }
         } else if (rst == CBM_READ_OPEN_FAIL || rst == CBM_READ_OOM) {
             pp_err_add(errs, fi->rel_path, "read failed", "read");
+        } else if (rst == CBM_READ_BINARY) {
+            pp_err_add(errs, fi->rel_path, "binary content", "binary");
         }
-        if (rst != CBM_READ_EMPTY) {
+        if (rst != CBM_READ_EMPTY && rst != CBM_READ_BINARY) {
             (void)cbm_pipeline_test_extraction_ok(ec->pctx, fi->language, NULL);
         }
         return;
@@ -3933,12 +3951,14 @@ static void resolve_file_calls(resolve_ctx_t *rc, resolve_worker_state_t *ws, CB
                                                           module_qn, imp_vals, imp_count,
                                                           candidates, CBM_SZ_256);
         }
+        bool caller_test = false;
         if ((!res.qualified_name || !res.qualified_name[0]) && !call->requires_lsp_resolution &&
             !rust_external && !php_vendor_call && !jvm_external && count == 0) {
+            caller_test = cbm_pipeline_caller_is_test(source_node, rel, lang);
             /* Python LEGB fallback first (MUST match pass_calls.c). */
             res = cbm_registry_resolve_call_scoped(
                 rc->registry, call->callee_name, module_qn, imp_keys, imp_vals, imp_count, lang,
-                call->enclosing_func_qn, cbm_pipeline_caller_is_test(source_node, rel, lang));
+                call->enclosing_func_qn, caller_test, &result->imports);
         }
         /* `p->open(fd)`: the registry does not split a callee on the arrow.
          * The object's type decides, as for the dot call handled further
@@ -3982,10 +4002,15 @@ static void resolve_file_calls(resolve_ctx_t *rc, resolve_worker_state_t *ws, CB
          * candidate first, and BEFORE the empty-resolution fallbacks below so a
          * vetoed call still reaches route/HTTP classification. */
         if (cbm_registry_name_guess_vetoed(rc->registry, lang, &res) ||
-            (!call->callee_is_unpacked &&
-             cbm_registry_script_local_vetoed(rc->registry, module_qn, &res))) {
+            cbm_registry_script_local_call_vetoed(rc->registry, call, module_qn, &res) ||
+            (!lsp_target &&
+             cbm_pipeline_kotlin_guess_rejected(lang, &result->resolved_calls, call, rc->main_gbuf,
+                                                rc->project_name, res.qualified_name))) {
             res = (cbm_resolution_t){0};
         }
+        /* MUST match pass_calls.c. */
+        cbm_script_trust_imported_name(rc->registry, lang, call->callee_name, &result->imports,
+                                       caller_test, &res);
         atomic_fetch_add_explicit(&rc->time_ns_rc_hint, extract_now_ns() - _rc_t0,
                                   memory_order_relaxed);
 

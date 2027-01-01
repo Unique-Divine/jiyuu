@@ -1,5 +1,6 @@
 /* ABI for C layouts and yyjson's inline API used by the Rust package map. */
 #include "discover/discover.h"
+#include "foundation/source_text.h"
 #include "foundation/compat.h"
 #include "foundation/compat_fs.h"
 #include "foundation/constants.h"
@@ -32,6 +33,11 @@ const char *cbm_pkgmap_file_at(const cbm_file_info_t *files, int index, const ch
 
 yyjson_doc *cbm_pkgmap_json_read(const char *source, size_t len) {
     return yyjson_read(source, len, 0);
+}
+
+/* A tsconfig.json can have comments and a comma after the last item. */
+yyjson_doc *cbm_pkgmap_json_read_config(const char *source, size_t len) {
+    return yyjson_read(source, len, YYJSON_READ_ALLOW_COMMENTS | YYJSON_READ_ALLOW_TRAILING_COMMAS);
 }
 
 void cbm_pkgmap_json_free(yyjson_doc *doc) {
@@ -84,6 +90,10 @@ char *cbm_pkgmap_read_manifest(const char *path, int *out_len) {
     size_t nread = fread(buf, SKIP_ONE, (size_t)size, f);
     (void)fclose(f);
     buf[nread] = '\0';
+    buf = cbm_source_text(CBM_MEM_CLASS_EXTRACT, buf, &nread, SKIP_ONE);
+    if (!buf) {
+        return NULL;
+    }
     *out_len = (int)nread;
     return buf;
 }

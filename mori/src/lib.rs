@@ -54,6 +54,9 @@ mod artifact_reuse;
 #[path = "pipeline/artifact_snapshot.rs"]
 mod artifact_snapshot;
 #[cfg(any(feature = "native-engine-abi", test))]
+#[path = "pipeline/closed_files.rs"]
+mod closed_files;
+#[cfg(any(feature = "native-engine-abi", test))]
 #[path = "pipeline/closure_kotlin_types.rs"]
 mod closure_kotlin_types;
 #[cfg(any(feature = "native-engine-abi", test))]
@@ -128,6 +131,9 @@ mod git_history;
 #[cfg(feature = "native-engine-abi")]
 #[path = "graph_buffer/mod.rs"]
 mod graph_buffer;
+#[cfg(any(feature = "native-engine-abi", test))]
+#[path = "pipeline/import_path.rs"]
+mod import_path;
 #[cfg(any(feature = "native-engine-abi", test))]
 #[path = "pipeline/importance.rs"]
 mod importance;
@@ -222,6 +228,9 @@ mod semantic_edges;
 #[path = "../internal/cbm/service_patterns.rs"]
 mod service_patterns;
 #[cfg(feature = "native-engine-abi")]
+#[path = "foundation/sha256.rs"]
+mod sha256;
+#[cfg(feature = "native-engine-abi")]
 #[path = "pipeline/shell_pass.rs"]
 mod shell_pass;
 #[cfg(any(feature = "native-engine-abi", test))]
@@ -230,6 +239,9 @@ mod similarity;
 #[cfg(any(feature = "native-engine-abi", test))]
 #[path = "mcp/snippet_window/mod.rs"]
 mod snippet_window;
+#[cfg(any(feature = "native-engine-abi", test))]
+#[path = "foundation/source_text.rs"]
+mod source_text;
 #[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/spawn_patterns.rs"]
 mod spawn_patterns;
@@ -520,6 +532,10 @@ mod nextjs;
 mod type_assigns;
 
 #[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/swift_names.rs"]
+mod swift_names;
+
+#[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/url_fold.rs"]
 mod url_fold;
 
@@ -652,6 +668,14 @@ mod kotlin_method_returns;
 mod kotlin_names;
 
 #[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/kotlin_cast_end.rs"]
+mod kotlin_cast_end;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/kotlin_type_tests.rs"]
+mod kotlin_type_tests;
+
+#[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/lsp/kotlin_ast_signature.rs"]
 mod kotlin_ast_signature;
 
@@ -670,6 +694,10 @@ mod kotlin_class_fields;
 #[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/lsp/kotlin_class_registration.rs"]
 mod kotlin_class_registration;
+
+#[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/lsp/kotlin_companion.rs"]
+mod kotlin_companion;
 
 #[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/lsp/kotlin_type_declaration.rs"]
@@ -1440,6 +1468,9 @@ mod python_namespace_facts;
 #[path = "../internal/cbm/r_imports.rs"]
 mod r_imports;
 #[cfg(feature = "native-engine-abi")]
+#[path = "../internal/cbm/require_names.rs"]
+mod require_names;
+#[cfg(feature = "native-engine-abi")]
 #[path = "../internal/cbm/ruby_imports.rs"]
 mod ruby_imports;
 #[cfg(any(feature = "native-engine-abi", test))]
@@ -1768,8 +1799,14 @@ mod edge_writers;
 #[path = "pipeline/existing_generation.rs"]
 mod existing_generation;
 #[cfg(any(feature = "native-engine-abi", test))]
+#[path = "pipeline/file_access.rs"]
+mod file_access;
+#[cfg(any(feature = "native-engine-abi", test))]
 #[path = "pipeline/file_structure.rs"]
 mod file_structure;
+#[cfg(any(feature = "native-engine-abi", test))]
+#[path = "pipeline/frozen_destination.rs"]
+mod frozen_destination;
 #[cfg(feature = "native-engine-abi")]
 #[path = "pipeline/frozen_driver.rs"]
 mod frozen_driver;
@@ -1788,6 +1825,9 @@ mod generation_dump;
 #[cfg(feature = "native-engine-abi")]
 #[path = "pipeline/githistory_driver.rs"]
 mod githistory_driver;
+#[cfg(any(feature = "native-engine-abi", test))]
+#[path = "pipeline/go_value_files.rs"]
+mod go_value_files;
 #[cfg(feature = "native-engine-abi")]
 #[path = "pipeline/incremental_absence.rs"]
 mod incremental_absence;
@@ -1800,9 +1840,15 @@ mod index_route;
 #[cfg(any(feature = "native-engine-abi", test))]
 #[path = "pipeline/infra_routes.rs"]
 mod infra_routes;
+#[cfg(any(feature = "native-engine-abi", test))]
+#[path = "pipeline/input_digest.rs"]
+mod input_digest;
 #[cfg(feature = "native-engine-abi")]
 #[path = "pipeline/parallel_driver.rs"]
 mod parallel_driver;
+#[cfg(any(feature = "native-engine-abi", test))]
+#[path = "pipeline/path_alias.rs"]
+mod path_alias;
 #[cfg(any(feature = "native-engine-abi", test))]
 #[path = "pipeline/path_names.rs"]
 mod path_names;
@@ -1825,6 +1871,12 @@ mod resolver_driver;
 #[path = "pipeline/sequential_driver.rs"]
 mod sequential_driver;
 #[cfg(any(feature = "native-engine-abi", test))]
+#[path = "pipeline/settings_walk.rs"]
+mod settings_walk;
+#[cfg(any(feature = "native-engine-abi", test))]
+#[path = "pipeline/settled_manifest.rs"]
+mod settled_manifest;
+#[cfg(any(feature = "native-engine-abi", test))]
 #[path = "pipeline/source_publish.rs"]
 mod source_publish;
 #[cfg(any(feature = "native-engine-abi", test))]
@@ -1833,6 +1885,9 @@ mod stage_files;
 #[cfg(any(feature = "native-engine-abi", test))]
 #[path = "pipeline/stage_publish.rs"]
 mod stage_publish;
+#[cfg(any(feature = "native-engine-abi", test))]
+#[path = "pipeline/unresolved_calls.rs"]
+mod unresolved_calls;
 
 #[cfg(any(feature = "native-engine-abi", test))]
 #[path = "../internal/cbm/lsp/python_annotation.rs"]

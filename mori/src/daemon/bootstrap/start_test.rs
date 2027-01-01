@@ -28,6 +28,7 @@ unsafe extern "C" fn probe(
     _: *const c_void,
     _: *const BuildIdentity,
     _: u32,
+    _: u32,
     client: *mut Native,
     out: *mut ConnectResult,
 ) -> c_int {

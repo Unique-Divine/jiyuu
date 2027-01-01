@@ -65,7 +65,7 @@ impl Context {
         unsafe { (self.join)(self.arena, scope, name) }
     }
 
-    fn function(&self, name: *const c_char) -> *const RegisteredFunc {
+    pub(crate) fn function(&self, name: *const c_char) -> *const RegisteredFunc {
         // SAFETY: The resolver keeps the registry and optional name live.
         unsafe { cbm_registry_lookup_func(self.registry, name) }
     }

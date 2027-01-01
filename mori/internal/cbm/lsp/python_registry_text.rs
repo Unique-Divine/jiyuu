@@ -301,19 +301,21 @@ pub(crate) struct CrossDefinition {
     pub(crate) lambda_receiver: Name,
     pub(crate) lambda_it: Name,
     _parameter_names: Name,
+    _companion_of: Name,
     _file_path: Name,
 }
 
 // `py_lsp.c` checks the same numbers for CBMLSPDef.
 const _: () = assert!(
     size_of::<usize>() != 8
-        || (size_of::<CrossDefinition>() == 208
+        || (size_of::<CrossDefinition>() == 216
             && offset_of!(CrossDefinition, param_count) == 80
             && offset_of!(CrossDefinition, interface) == 84
             && offset_of!(CrossDefinition, language) == 88
             && offset_of!(CrossDefinition, decorators) == 120
             && offset_of!(CrossDefinition, usings) == 168
-            && offset_of!(CrossDefinition, _parameter_names) == 192)
+            && offset_of!(CrossDefinition, _parameter_names) == 192
+            && offset_of!(CrossDefinition, _companion_of) == 200)
 );
 
 type Registry = crate::native_type_registry::TypeRegistry;

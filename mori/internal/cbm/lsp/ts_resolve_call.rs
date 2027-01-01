@@ -591,6 +591,17 @@ unsafe extern "C" fn cbm_rust_ts_call_signature(
     }
 }
 
+/// Can a default import under this local name mean the symbol `value`? It has
+/// the name of its file (`kit.Card.Card`) or the local name. An import of an
+/// outside package can have a function of the project by chance.
+fn is_default_symbol(value: &CStr, local: &CStr) -> bool {
+    let mut parts = value.to_bytes().rsplit(|byte| *byte == b'.');
+    let Some(name) = parts.next() else {
+        return false;
+    };
+    name == local.to_bytes() || parts.next() == Some(name)
+}
+
 impl Context<'_> {
     fn jsx(&self, element: RawNode) {
         if element.is_null() {
@@ -638,13 +649,20 @@ impl Context<'_> {
                     return;
                 }
                 let member = self.symbols.alias(name);
-                let target = cbm_registry_lookup_symbol(
+                let mut target = cbm_registry_lookup_symbol(
                     self.symbols.registry,
                     module,
                     member,
                 );
+                // A default import can name the function itself.
+                let is_value = target.is_null();
+                if is_value
+                    && is_default_symbol(CStr::from_ptr(module), name_text)
+                {
+                    target = self.symbols.function(module);
+                }
                 if !target.is_null() {
-                    if member == name {
+                    if member == name && !is_value {
                         self.resolved(
                             target,
                             c"lsp_ts_jsx_import",

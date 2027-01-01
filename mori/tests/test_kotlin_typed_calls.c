@@ -334,7 +334,7 @@ static int ktc_check_venue(const char *dir, const char *venue, bool single_threa
     /* The enclosing class's member inside a lambda with a typed receiver. */
     ok &= ktc_expect_lsp(db, venue, "Svc.viaLet", "ping", "Svc.ping");
     ok &= ktc_expect_lsp(db, venue, "Svc.viaRun", "ping", "Svc.ping");
-    ok &= ktc_expect_lsp(db, venue, "Ledger.kt.__file__", "Ledger", "Ledger.Ledger.Ledger");
+    ok &= ktc_expect_lsp(db, venue, "Ledger.Companion.of", "Ledger", "Ledger.Ledger.Ledger");
     sqlite3_close(db);
     return ok;
 }

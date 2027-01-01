@@ -216,7 +216,9 @@ static void kt_emit_resolved_kind(KotlinLSPContext *ctx, const char *callee_qn,
     if (!ctx->resolved_calls || !ctx->enclosing_func_qn || !callee_qn) {
         return;
     }
-    if (confidence < 0.60f) {
+    /* A rejected target is no result, but the lookup by name must know of it. */
+    if (confidence < 0.60f &&
+        (!strategy || strncmp(strategy, "lsp_kt_rejected", strlen("lsp_kt_rejected")) != 0)) {
         return;
     }
 
@@ -616,9 +618,30 @@ bool cbm_kotlin_member_takes(const CBMRegisteredFunc *row, int arguments) {
     return (row->member_args & counts) != 0;
 }
 
+bool cbm_kotlin_is_private(const CBMRegisteredFunc *row);
+bool cbm_kotlin_is_private(const CBMRegisteredFunc *row) {
+    return (row->flags & CBM_FUNC_FLAG_PRIVATE) != 0;
+}
+
 bool cbm_kotlin_knows_arguments(const CBMRegisteredFunc *row);
 bool cbm_kotlin_knows_arguments(const CBMRegisteredFunc *row) {
     return (row->flags & CBM_FUNC_FLAG_KOTLIN_ARGS) != 0;
+}
+
+/* Whether a file declares this name as a `typealias`. An `expect class` can have the same
+ * name, and then the first row does not tell. */
+bool cbm_kotlin_type_is_alias(const CBMTypeRegistry *reg, const char *qn);
+bool cbm_kotlin_type_is_alias(const CBMTypeRegistry *reg, const char *qn) {
+    const char *dot = strrchr(qn, '.');
+    CBMTypeShortIter rows;
+    cbm_registry_types_by_short_name_chain(reg, dot ? dot + 1 : qn, &rows);
+    for (int row; (row = cbm_type_short_iter_next(&rows)) >= 0;) {
+        const CBMRegisteredType *type = &rows.reg->types[row];
+        if (type->alias_of && strcmp(type->qualified_name, qn) == 0) {
+            return true;
+        }
+    }
+    return false;
 }
 
 bool cbm_kotlin_type_is_nested(const CBMTypeRegistry *reg, const char *qn);
@@ -661,7 +684,7 @@ KotlinParameters cbm_kotlin_constructor_parameters(const CBMRegisteredFunc *row)
 KotlinParameters cbm_kotlin_constructor_parameters(const CBMRegisteredFunc *row) {
     bool known = cbm_kotlin_knows_arguments(row);
     KotlinParameters found = {.min_args = known ? row->min_args : 0,
-                              .max_args = known ? row->max_args : -1};
+                              .max_args = known ? row->max_args : -2};
     if (row->signature && row->signature->kind == CBM_TYPE_FUNC) {
         found.names = row->signature->data.func.param_names;
         found.types = row->signature->data.func.param_types;
@@ -705,6 +728,7 @@ typedef struct {
     const char *const *embedded_types;
     const char *alias_of;
     const char *qualified;
+    bool interface;
 } CBMKotlinTypeMembers;
 
 CBMKotlinTypeMembers cbm_kotlin_type_members(const CBMRegisteredType *type);
@@ -725,6 +749,7 @@ CBMKotlinTypeMembers cbm_kotlin_type_members(const CBMRegisteredType *type) {
         .embedded_types = type->embedded_types,
         .alias_of = type->alias_of,
         .qualified = type->qualified_name,
+        .interface = type->is_interface,
     };
 }
 
@@ -814,7 +839,7 @@ extern void cbm_kotlin_register_ast_declaration(KotlinLSPContext *ctx,
 void cbm_kotlin_add_ast_type(KotlinLSPContext *ctx, const KotlinClassRow *row);
 void cbm_kotlin_add_ast_member(KotlinLSPContext *ctx, const char *name, const char *qualified,
                                const char *owner, const CBMType *signature, const char **decorators,
-                               int min_args, int max_args);
+                               int min_args, int max_args, bool is_private);
 
 void cbm_kotlin_register_top_level_declaration(KotlinLSPContext *ctx, const TSNode *node,
                                                KtTopLevelDeclaration kind) {
@@ -840,7 +865,7 @@ void cbm_kotlin_add_ast_type(KotlinLSPContext *ctx, const KotlinClassRow *row) {
 
 void cbm_kotlin_add_ast_member(KotlinLSPContext *ctx, const char *name, const char *qualified,
                                const char *owner, const CBMType *signature, const char **decorators,
-                               int min_args, int max_args) {
+                               int min_args, int max_args, bool is_private) {
     CBMRegisteredFunc func = {
         .qualified_name = qualified,
         .short_name = name,
@@ -849,7 +874,8 @@ void cbm_kotlin_add_ast_member(KotlinLSPContext *ctx, const char *name, const ch
         .decorator_qns = decorators,
         .min_args = min_args,
         .max_args = max_args,
-        .flags = min_args < 0 ? 0 : CBM_FUNC_FLAG_KOTLIN_ARGS,
+        .flags = (min_args < 0 ? 0 : CBM_FUNC_FLAG_KOTLIN_ARGS) |
+                 (is_private ? CBM_FUNC_FLAG_PRIVATE : 0),
     };
     cbm_registry_add_func((CBMTypeRegistry *)ctx->registry, func);
 }
@@ -956,7 +982,16 @@ typedef struct {
     const CBMScope *scope;
     const CBMType *this_type;
     const char *enclosing_class;
+    const void *known_blocks;
 } KotlinBareCallView;
+
+const void *cbm_kotlin_swap_known_blocks(KotlinLSPContext *ctx, const void *blocks);
+
+const void *cbm_kotlin_swap_known_blocks(KotlinLSPContext *ctx, const void *blocks) {
+    const void *previous = ctx->known_blocks;
+    ctx->known_blocks = blocks;
+    return previous;
+}
 
 typedef struct {
     const CBMType *returns;
@@ -1012,7 +1047,8 @@ const CBMType *cbm_kotlin_eval_identifier_call(KotlinLSPContext *ctx, const TSNo
     cbm_ffi_ts_node_written(call);
     cbm_ffi_ts_node_written(callee);
     const KotlinBareCallView view = {ctx->arena, ctx->registry, ctx->current_scope,
-                                    ctx->this_type, ctx->enclosing_class_qn};
+                                    ctx->this_type, ctx->enclosing_class_qn,
+                                    ctx->known_blocks};
     return cbm_kotlin_eval_bare_call(ctx, &view, call, kt_node_text(ctx, *callee));
 }
 
@@ -1047,6 +1083,7 @@ typedef struct {
     const char *class_qn;
     const char *super_qn;
     const CBMType *const *it_type;
+    const CBMScope *scope;
 } KotlinNavigationView;
 
 extern const CBMType *cbm_kotlin_evaluate_navigation(KotlinLSPContext *ctx,
@@ -1086,8 +1123,13 @@ void cbm_kotlin_emit_navigation_property(KotlinLSPContext *ctx, const char *owne
 static const CBMType *kt_eval_navigation_expression_type_at(KotlinLSPContext *ctx, TSNode node,
                                                             TSNode site) {
     const KotlinNavigationView view = {
-        ctx->arena, ctx->registry, ctx->cross_field_map, ctx->enclosing_class_qn,
-        ctx->enclosing_super_qn, &ctx->it_type,
+        ctx->arena,
+        ctx->registry,
+        ctx->cross_field_map,
+        ctx->enclosing_class_qn,
+        ctx->enclosing_super_qn,
+        &ctx->it_type,
+        ctx->current_scope,
     };
     return cbm_kotlin_evaluate_navigation(ctx, &view, &node, &site);
 }
@@ -1371,6 +1413,7 @@ typedef struct {
     const char *parameter_names;
     uint32_t member_args;
     bool is_private;
+    const char *companion_of;
 } KotlinCrossDefinition;
 
 KotlinCrossDefinition cbm_kotlin_cross_def_at(const CBMLSPDef *defs, int index);
@@ -1400,28 +1443,34 @@ KotlinCrossDefinition cbm_kotlin_cross_def_at(const CBMLSPDef *defs, int index) 
         .interface = d->is_interface,
         .nested = d->is_nested,
         .min_args = d->min_args,
-        /* Only Kotlin files record the range. A Java method takes any number. */
-        .max_args = d->lang == CBM_LANG_KOTLIN ? d->max_args : -1,
+        /* Only Kotlin files record the range. A Java method takes any number, and -1 would
+         * say that it has a `vararg`. */
+        .max_args = d->lang == CBM_LANG_KOTLIN ? d->max_args : -2,
         .primary = d->lang == CBM_LANG_KOTLIN ? d->field_defs : NULL,
         .parameter_names = d->parameter_names,
         .member_args = d->member_args,
         .lambda_receiver = d->lambda_receiver,
         .lambda_it = d->lambda_it,
         .is_private = d->is_private,
+        .companion_of = d->companion_of,
     };
 }
 
 void cbm_kotlin_add_cross_type(CBMTypeRegistry *reg, const char *name, const char *qualified,
-                               bool interface, bool nested, const char **bases,
+                               bool interface, bool nested, bool alias, const char **bases,
                                const CBMHashTable *field_map);
 void cbm_kotlin_add_cross_func(CBMTypeRegistry *reg, const KotlinCrossDefinition *def,
                                const CBMType *signature);
 
 void cbm_kotlin_add_cross_type(CBMTypeRegistry *reg, const char *name, const char *qualified,
-                               bool interface, bool nested, const char **bases,
+                               bool interface, bool nested, bool alias, const char **bases,
                                const CBMHashTable *field_map) {
-    CBMRegisteredType type = {.qualified_name = qualified, .short_name = name,
-                              .is_interface = interface, .is_nested = nested,
+    /* The index does not store what a `typealias` names, only that it is one. */
+    CBMRegisteredType type = {.qualified_name = qualified,
+                              .short_name = name,
+                              .alias_of = alias ? "" : NULL,
+                              .is_interface = interface,
+                              .is_nested = nested,
                               .embedded_types = bases};
     if (field_map) {
         const KtCrossFieldList *fields = cbm_ht_get((CBMHashTable *)field_map, qualified);
@@ -1454,7 +1503,8 @@ void cbm_kotlin_add_cross_func(CBMTypeRegistry *reg, const KotlinCrossDefinition
                               .min_params = -1,
                               .min_args = def->min_args,
                               .max_args = def->max_args,
-                              .flags = CBM_FUNC_FLAG_KOTLIN_ARGS,
+                              .flags = CBM_FUNC_FLAG_KOTLIN_ARGS |
+                                       (def->is_private ? CBM_FUNC_FLAG_PRIVATE : 0),
                               .extension_of = def->extension_of,
                               .is_nested = def->nested,
                               .member_args = def->member_args,
@@ -1482,13 +1532,14 @@ typedef struct {
 
 extern void cbm_kotlin_run_cross(const KotlinCrossRun *run);
 TSTree *cbm_kotlin_parse_cross_tree(TSParser *parser, const char *source, uint32_t len);
+TSTree *cbm_parse_kotlin_source(TSParser *parser, const char *source, uint32_t len);
 void cbm_kotlin_init_cross_context(const KotlinCrossRun *run, const char *module,
                                    const char *project, const CBMHashTable *fields);
 void cbm_kotlin_walk_cross_context(KotlinLSPContext *ctx, const TSNode *root,
                                     const CBMHashTable *short_names);
 
 TSTree *cbm_kotlin_parse_cross_tree(TSParser *parser, const char *source, uint32_t len) {
-    return cbm_parse_source(parser, source, len, (TSParseOptions){0});
+    return cbm_parse_kotlin_source(parser, source, len);
 }
 
 void cbm_kotlin_init_cross_context(const KotlinCrossRun *run, const char *module,

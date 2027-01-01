@@ -1,16 +1,26 @@
 //! Resolve Kotlin class and function names against imports and registry rows.
 
-use std::ffi::{CStr, CString, c_char, c_int};
+use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::ptr;
 
-use crate::kotlin_expression_nodes::kotlin_lookup_method;
+use crate::go_eval::native::Type;
+use crate::kotlin_bare_call::{
+    cbm_kotlin_bare_signature_return, cbm_kotlin_emit_bare_call,
+};
+use crate::kotlin_constructors::KnownArguments;
+use crate::kotlin_expression_nodes::{kotlin_lookup_method, kt_type_qn_of};
 use crate::kotlin_member_lookup::{ancestors, overload_for};
+use crate::kotlin_trailing_lambda::argument_count;
 use crate::kotlin_type_node::KotlinContext;
 use crate::native_hash_table::{HashTable, cbm_ht_count, cbm_ht_get};
+use crate::native_tree::{BorrowedNode, RawNode};
 use crate::native_type_registry::{
     Arena, RegisteredFunc, TypeRegistry, cbm_arena_strdup, cbm_arena_strndup,
     cbm_registry_lookup_func, cbm_registry_lookup_method,
     cbm_registry_lookup_method_by_args, cbm_registry_lookup_type,
+};
+use crate::registry_overloads::{
+    cbm_registry_fallback, cbm_registry_visit_overloads,
 };
 
 const UNKNOWN: c_int = 0;
@@ -89,6 +99,13 @@ unsafe extern "C" {
 enum Kind {
     Class,
     Function,
+}
+
+/// # Safety
+/// The context is live, and the registry lives as long as it does.
+pub(crate) unsafe fn registry(ctx: *const KotlinContext) -> *const TypeRegistry {
+    // SAFETY: The caller lends the context.
+    unsafe { cbm_kotlin_name_context(ctx).registry }
 }
 
 impl FunctionName {
@@ -859,7 +876,7 @@ const KOTLIN_TEST: [&CStr; 16] = [
 
 /// The objects around a call that can be its receiver without being written.
 pub(crate) struct Around<'a> {
-    pub(crate) known: [*const c_char; 2],
+    pub(crate) known: &'a [*const c_char],
     /// Whether there can be another one, as in a lambda.
     pub(crate) other: &'a dyn Fn() -> bool,
 }
@@ -919,11 +936,27 @@ pub(crate) unsafe fn called_function(
                     && if row.extension_of.is_null() {
                         !library
                     } else {
-                        extends_any(&scope, row, &around.known)
+                        extends_any(&scope, row, around.known)
                             || (around.other)()
                     }
             })
         });
+        if visible.len() > 1 && !(around.other)() {
+            // An extension of a class around the call is closer than one that fits every
+            // object.
+            let general = |&qn: &*const c_char| {
+                scope.has_row(qn, |row| {
+                    !row.extension_of.is_null() && fits_every_object(row)
+                })
+            };
+            let closer: Vec<_> =
+                visible.iter().copied().filter(|qn| !general(qn)).collect();
+            if let [only] = closer[..]
+                && scope.has_row(only, |row| !row.extension_of.is_null())
+            {
+                return only;
+            }
+        }
         match visible[..] {
             [only] => only,
             _ => ptr::null(),
@@ -950,6 +983,41 @@ pub(crate) unsafe fn is_function_like_class(
     }
 }
 
+/// Whether an extension is on a type parameter, which is stored as `?`, or on `Any`.
+///
+/// # Safety
+///
+/// The row has an extension receiver, which is a live C string.
+unsafe fn fits_every_object(row: &FunctionName) -> bool {
+    // SAFETY: The caller lends the row.
+    let written = unsafe { CStr::from_ptr(row.extension_of) }.to_bytes();
+    written == b"?" || receiver_leaf(written) == b"Any"
+}
+
+/// Whether the function is an extension of this class or of a parent of it.
+///
+/// # Safety
+///
+/// The context is live, and the names are C strings or null.
+pub(crate) unsafe fn is_extension_of(
+    ctx: *mut KotlinContext,
+    name: &CStr,
+    function: *const c_char,
+    class: *const c_char,
+) -> bool {
+    // SAFETY: The caller lends the context, whose registry owns every row.
+    unsafe {
+        let scope = cbm_kotlin_name_context(ctx);
+        !function.is_null()
+            && scope
+                .named(name, function, |row| {
+                    !row.extension_of.is_null()
+                        && extends_any(&scope, row, &[class])
+                })
+                .is_some()
+    }
+}
+
 /// Whether one of these classes, or a parent of it, is the one that the row extends.
 unsafe fn extends_any(
     scope: &NameContext,
@@ -958,11 +1026,8 @@ unsafe fn extends_any(
 ) -> bool {
     // SAFETY: The registry owns the row, and the classes are C strings or null.
     unsafe {
-        let written = CStr::from_ptr(row.extension_of).to_bytes();
-        let class = receiver_leaf(written);
-        // `?` is a type parameter, which fits every object.
-        written == b"?"
-            || class == b"Any"
+        let class = receiver_leaf(CStr::from_ptr(row.extension_of).to_bytes());
+        fits_every_object(row)
             || classes.iter().filter(|qn| !qn.is_null()).any(|&qn| {
                 ancestors(scope.registry, CStr::from_ptr(qn))
                     .iter()
@@ -1031,7 +1096,7 @@ pub(crate) unsafe fn needs_no_other_receiver(
             return false;
         }
         let fits = |row: &FunctionName| {
-            row.extension_of.is_null() || extends_any(&scope, row, &around.known)
+            row.extension_of.is_null() || extends_any(&scope, row, around.known)
         };
         // Without an unknown object, nothing here has the type of the extension. The name
         // of a method is enough then to leave the call open.
@@ -1044,6 +1109,24 @@ pub(crate) unsafe fn needs_no_other_receiver(
                         .is_null()
                 })
                 || scope.has_method(name, counted))
+    }
+}
+
+/// Whether the project has this function, but none with this name takes the arguments.
+///
+/// # Safety
+///
+/// The context is live and the function is a C string.
+pub(crate) unsafe fn cannot_take(
+    ctx: *mut KotlinContext,
+    function: *const c_char,
+    arguments: Option<c_int>,
+) -> bool {
+    // SAFETY: The caller lends the context, whose registry owns every row.
+    unsafe {
+        let scope = cbm_kotlin_name_context(ctx);
+        scope.has_row(function, |row| row.takes(None))
+            && !scope.has_row(function, |row| row.takes(arguments))
     }
 }
 
@@ -1100,17 +1183,20 @@ pub(crate) unsafe fn function_confidence(
     }
 }
 
-/// The method or extension that a call on `owner` with this many arguments
-/// means. Null if the class has no method of this name, or none fits.
+/// The member or extension that a call on `owner` with this many arguments
+/// means. Null if the class has no method of this name, or none fits. If none
+/// fits, the call at `site` records the found one as rejected, so that the lookup
+/// by name does not bring it back.
 ///
 /// # Safety
 ///
 /// The caller lends a live context and C strings.
-pub(crate) unsafe fn callee(
+pub(crate) unsafe fn member_for(
     ctx: *mut KotlinContext,
     owner: *const c_char,
     name: *const c_char,
     arguments: Option<c_int>,
+    site: &RawNode,
 ) -> *const RegisteredFunc {
     // SAFETY: The caller lends the context, whose registry owns every row.
     unsafe {
@@ -1121,11 +1207,260 @@ pub(crate) unsafe fn callee(
         let registry = cbm_kotlin_name_context(ctx).registry;
         let (owner, name) = (CStr::from_ptr(owner), CStr::from_ptr(name));
         let fits = overload_for(registry, owner, name, found, arguments);
-        if fits.is_null() {
-            own_extension(ctx, owner, name, arguments)
-        } else {
-            fits
+        if !fits.is_null() {
+            return fits;
         }
+        let own = own_extension(ctx, owner, name, arguments);
+        if own.is_null() {
+            reject(ctx, site, found);
+        }
+        own
+    }
+}
+
+/// Whether a call without a receiver can as well mean a function of the package that is
+/// no extension. The number of arguments cannot tell the two apart, so the extension
+/// needs argument types that fit it better.
+///
+/// # Safety
+///
+/// The context and the call are live, and the registry owns the extension.
+pub(crate) unsafe fn is_plain_function_as_likely(
+    ctx: *mut KotlinContext,
+    extension: *const RegisteredFunc,
+    site: &RawNode,
+) -> bool {
+    // SAFETY: The caller lends the context, whose registry owns every row.
+    unsafe {
+        let function = cbm_kotlin_function_name(extension);
+        let call = BorrowedNode::from_root(site);
+        let scope = cbm_kotlin_name_context(ctx);
+        let (false, true, Some(arguments)) = (
+            function.extension_of.is_null(),
+            scope.has_package(),
+            argument_count(call),
+        ) else {
+            return false;
+        };
+        let name = CStr::from_ptr(function.short);
+        let plain = scope.named(name, scope.join(scope.package, name), |row| {
+            row.extension_of.is_null() && row.takes(Some(arguments))
+        });
+        plain.is_some_and(|plain| {
+            let types = KnownArguments::new(ctx, call);
+            types.exact(extension) <= types.exact(plain.function)
+        })
+    }
+}
+
+struct Overloads {
+    arguments: c_int,
+    rows: Vec<*const RegisteredFunc>,
+}
+
+impl Overloads {
+    /// Add the methods `class.name` that take the arguments.
+    ///
+    /// # Safety
+    ///
+    /// The registry is live, and the names are C strings.
+    unsafe fn visit(
+        &mut self,
+        registry: *const TypeRegistry,
+        class: *const c_char,
+        name: *const c_char,
+    ) {
+        let mut layer = registry;
+        // SAFETY: The caller lends the registry and the names.
+        unsafe {
+            while !layer.is_null() {
+                cbm_registry_visit_overloads(
+                    layer,
+                    class,
+                    name,
+                    collect_overload,
+                    ptr::from_mut(self).cast(),
+                );
+                layer = cbm_registry_fallback(layer);
+            }
+        }
+    }
+}
+
+unsafe extern "C" fn collect_overload(
+    ctx: *mut c_void,
+    _index: c_int,
+    row: *const RegisteredFunc,
+    _signature: Type,
+    _min_params: c_int,
+) -> bool {
+    // SAFETY: The synchronous visitor lends the list and a live row.
+    unsafe {
+        let overloads = &mut *ctx.cast::<Overloads>();
+        if cbm_kotlin_function_takes(row, overloads.arguments) {
+            overloads.rows.push(row);
+        }
+    }
+    false
+}
+
+/// The type of a call of `method`, or null if it is not known. Overloads that take as
+/// many arguments can return other types. Then the types of the arguments decide.
+///
+/// # Safety
+///
+/// The context and the call are live, and the registry owns the method.
+pub(crate) unsafe fn call_return(
+    ctx: *mut KotlinContext,
+    method: *const RegisteredFunc,
+    site: &RawNode,
+) -> Type {
+    // SAFETY: The caller lends the context, whose registry owns every row.
+    unsafe {
+        let declared = cbm_kotlin_bare_signature_return(method);
+        let function = cbm_kotlin_function_name(method);
+        let call = BorrowedNode::from_root(site);
+        let (false, Some(arguments)) =
+            (function.receiver.is_null(), argument_count(call))
+        else {
+            return declared;
+        };
+        let mut overloads = Overloads {
+            arguments,
+            rows: Vec::new(),
+        };
+        let registry = cbm_kotlin_name_context(ctx).registry;
+        overloads.visit(registry, function.receiver, function.short);
+        // The same class can have a full and a short name here.
+        let class = |row: *const RegisteredFunc| {
+            let returns = cbm_kotlin_bare_signature_return(row);
+            let name = if returns.is_null() {
+                ptr::null()
+            } else {
+                kt_type_qn_of(returns)
+            };
+            (!name.is_null()).then(|| {
+                let name = CStr::from_ptr(name).to_bytes();
+                name.rsplit(|&byte| byte == b'.').next().unwrap_or(name)
+            })
+        };
+        // A function with an expression body can have no written type.
+        let agree = |rows: &[*const RegisteredFunc]| {
+            let mut known = rows.iter().filter_map(|&row| class(row));
+            let first = known.next();
+            known.all(|other| Some(other) == first)
+        };
+        if agree(&overloads.rows) {
+            return declared;
+        }
+        let types = KnownArguments::new(ctx, call);
+        overloads.rows.retain(|&row| types.fit(row));
+        if !agree(&overloads.rows) {
+            // Kotlin prefers the overload that declares the very type of an argument.
+            let best = overloads.rows.iter().map(|&row| types.exact(row)).max();
+            overloads.rows.retain(|&row| Some(types.exact(row)) == best);
+        }
+        match overloads.rows[..] {
+            [first, ..] if agree(&overloads.rows) => {
+                cbm_kotlin_bare_signature_return(first)
+            }
+            _ => ptr::null(),
+        }
+    }
+}
+
+/// Like [`member_for`], but not a member that the type of an argument rules out. An extension
+/// that takes the arguments comes then, and null if there is none.
+///
+/// # Safety
+///
+/// The caller lends a live context, C strings and a call from its tree.
+pub(crate) unsafe fn callee(
+    ctx: *mut KotlinContext,
+    owner: *const c_char,
+    name: *const c_char,
+    arguments: Option<c_int>,
+    site: &RawNode,
+) -> *const RegisteredFunc {
+    // SAFETY: The caller lends the context, whose registry owns every row.
+    unsafe {
+        let found = member_for(ctx, owner, name, arguments, site);
+        let (false, Some(count)) = (found.is_null(), arguments) else {
+            return found;
+        };
+        let member = cbm_kotlin_function_name(found);
+        if member.receiver.is_null() || !member.extension_of.is_null() {
+            return found;
+        }
+        let types = KnownArguments::new(ctx, BorrowedNode::from_root(site));
+        if !types.rule_out(member.receiver, name) {
+            return found;
+        }
+        let extension = own_extension(
+            ctx,
+            CStr::from_ptr(owner),
+            CStr::from_ptr(name),
+            count,
+        );
+        if !extension.is_null() && types.fit(extension) {
+            return extension;
+        }
+        reject(ctx, site, found);
+        // A class can have another overload of a method than its parent.
+        let mut overloads = Overloads {
+            arguments: count,
+            rows: Vec::new(),
+        };
+        let registry = cbm_kotlin_name_context(ctx).registry;
+        for class in ancestors(registry, CStr::from_ptr(owner)) {
+            overloads.visit(registry, class.as_ptr(), name);
+        }
+        overloads
+            .rows
+            .into_iter()
+            .find(|&row| types.fit(row))
+            .unwrap_or(ptr::null())
+    }
+}
+
+/// Record that a call means this property, so that the lookup by name does not bring up a
+/// method or an extension of any class. A function without a receiver stays possible, since
+/// the type of the property may not take the arguments.
+pub(crate) unsafe fn reject_methods(
+    ctx: *mut KotlinContext,
+    site: &RawNode,
+    property: *const c_char,
+) {
+    // SAFETY: The caller lends the context and the name.
+    unsafe {
+        cbm_kotlin_emit_bare_call(
+            ctx,
+            site,
+            property,
+            c"lsp_kt_rejected_methods".as_ptr(),
+            ptr::null(),
+            0.0,
+        );
+    }
+}
+
+/// Record that a call does not mean this function, so that the lookup by name does not
+/// bring it back.
+pub(crate) unsafe fn reject(
+    ctx: *mut KotlinContext,
+    site: &RawNode,
+    function: *const RegisteredFunc,
+) {
+    // SAFETY: The caller lends the context, whose registry owns the row.
+    unsafe {
+        cbm_kotlin_emit_bare_call(
+            ctx,
+            site,
+            cbm_kotlin_function_name(function).qualified,
+            c"lsp_kt_rejected".as_ptr(),
+            ptr::null(),
+            0.0,
+        );
     }
 }
 
@@ -1146,10 +1481,18 @@ pub(crate) unsafe fn own_extension(
     // SAFETY: The caller lends the context, whose registry owns every row.
     unsafe {
         let scope = cbm_kotlin_name_context(ctx);
+        // An extension of a parent is one of the class too. The class itself comes first.
+        let classes = ancestors(scope.registry, receiver);
+        let distance = |row: &FunctionName| {
+            let class =
+                receiver_leaf(CStr::from_ptr(row.extension_of).to_bytes());
+            classes
+                .iter()
+                .position(|own| class == receiver_leaf(own.to_bytes()))
+        };
         let fits = |row: &FunctionName| {
             !row.extension_of.is_null()
-                && receiver_leaf(CStr::from_ptr(row.extension_of).to_bytes())
-                    == receiver_leaf(receiver.to_bytes())
+                && distance(row).is_some()
                 && row.takes(Some(arguments))
         };
         let named = |qn| scope.named(name, qn, fits);
@@ -1169,7 +1512,8 @@ pub(crate) unsafe fn own_extension(
         .or_else(|| {
             scope
                 .wildcards()
-                .find_map(|package| named(scope.join(package, name)))
+                .filter_map(|package| named(scope.join(package, name)))
+                .min_by_key(|row| distance(row))
         })
         .map_or(ptr::null(), |row| row.function)
     }

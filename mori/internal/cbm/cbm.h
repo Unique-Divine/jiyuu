@@ -306,6 +306,8 @@ typedef struct {
      * mori_kotlin_primary_constructor writes them. A secondary constructor: the names of
      * its parameters, separated by "|". Null for anything else. */
     const char *constructor_parameters;
+    /* Kotlin only. A companion object and its members: the simple name of its class. */
+    const char *companion_of;
     const char *call_selector;
     /* C# only: declared namespace of a TOP-LEVEL type, "" for the global
      * namespace (proven only by a clean parse), NULL for nested types, an
@@ -440,11 +442,16 @@ typedef struct {
                                      // C++ operator). Never fall back to textual resolution.
     bool callee_is_locally_bound;    // bare call foo() whose callee identifier is bound as a
                                      // parameter of an enclosing function, so it cannot be the
-                                     // module-level foo. Python only today. Read by the
-                                     // weak-local-binding guard. Default false.
+                                     // module-level foo. Python, and Swift for every local
+                                     // name in scope. Read by the weak-local-binding guard and
+                                     // by the Swift target choice. Default false.
+    bool callee_holds_own_member;    // Swift: the local name holds the member of the class with the
+                                     // same name, as in `if let task = self.task { task() }`.
     bool callee_is_unpacked;         // JS/TS bare call foo() in a file that takes a property foo
                                      // out of an object, as in `const { foo } = useForm()`.
                                      // It can be a function inside another one. Default false.
+    bool callee_is_given;            // JS/TS bare call foo() in a file that imports foo or gives
+                                     // it a value, as in `const foo = start()`. Default false.
     bool receiver_is_amd_dependency; // JS/TS member call x.foo() whose receiver root x is a
                                      // parameter the factory of an enclosing AMD
                                      // define([...], fn) / require([...], fn) binds to a

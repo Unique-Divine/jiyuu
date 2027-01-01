@@ -25,6 +25,7 @@ typedef enum {
      * but a function value cannot name one materialized definition exactly. */
     CBM_FUNC_FLAG_AMBIGUOUS_BINDING = 1 << 10,
     CBM_FUNC_FLAG_KOTLIN_ARGS = 1 << 11, // min_args and max_args are known
+    CBM_FUNC_FLAG_PRIVATE = 1 << 12,     // Kotlin `private`
 } CBMFuncFlags;
 
 // Registered function/method with full type signature.
@@ -66,7 +67,7 @@ typedef struct {
     const char **type_param_names; // NULL-terminated, e.g., ["T", "K", NULL] for template classes
     bool is_interface;
     bool is_object; // Kotlin `object`/`companion object` singleton (member calls are static)
-    bool is_nested; // Kotlin: in a class or object of another file
+    bool is_nested; // Kotlin: in a class or object
 
     // --- TS-specific fields (NULL/empty for non-TS types — backward compatible) ---
     // TS interfaces / object types may be callable: `interface F { (x:number): string }`.

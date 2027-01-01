@@ -17,6 +17,7 @@
 #include "pipeline/doc_links.h"
 
 #include "pipeline/lsp_surface.h"
+#include "foundation/source_text.h"
 #include "foundation/mem_core.h"
 #include "foundation/sanitized.h"
 #include "foundation/str_util.h"
@@ -105,6 +106,10 @@ static char *pxc_read_file(const char *path, int *out_len) {
     if (nread > (size_t)size)
         nread = (size_t)size;
     memset(buf + nread, 0, CBM_TS_LOOKAHEAD_PAD);
+    buf = cbm_source_text(CBM_SOURCE_MALLOC, buf, &nread, CBM_TS_LOOKAHEAD_PAD);
+    if (!buf) {
+        return NULL;
+    }
     *out_len = (int)nread;
     return buf;
 }
@@ -443,6 +448,10 @@ static const char *pxc_jvm_def_qn(CBMArena *arena, const CBMDefinition *src,
     if (!namespace_name || !namespace_name[0]) {
         return cbm_arena_strdup(arena, src->qualified_name); /* a copy, see above */
     }
+    if (src->companion_of) {
+        /* `app.Plain.Companion`: without its class, all companions of a package are one. */
+        namespace_name = cbm_arena_sprintf(arena, "%s.%s", namespace_name, src->companion_of);
+    }
     if (strcmp(label, "Method") == 0 || strcmp(label, "Function") == 0 ||
         strcmp(label, "Constructor") == 0) {
         if (src->parent_class && src->parent_class[0]) {
@@ -630,7 +639,10 @@ static int pxc_build_lsp_def(CBMArena *arena, const CBMDefinition *src, const ch
     memset(dst, 0, sizeof(*dst));
     if (pxc_is_jvm_lang(lang) && namespace_name && namespace_name[0]) {
         dst->qualified_name = pxc_jvm_def_qn(arena, src, namespace_name, label);
-        dst->receiver_type = pxc_jvm_type_qn(arena, namespace_name, src->parent_class);
+        const char *scope =
+            src->companion_of ? cbm_arena_sprintf(arena, "%s.%s", namespace_name, src->companion_of)
+                              : namespace_name;
+        dst->receiver_type = pxc_jvm_type_qn(arena, scope, src->parent_class);
     } else {
         dst->qualified_name = cbm_arena_strdup(arena, src->qualified_name);
         dst->receiver_type = src->parent_class ? cbm_arena_strdup(arena, src->parent_class) : NULL;
@@ -722,6 +734,7 @@ static int pxc_build_lsp_def(CBMArena *arena, const CBMDefinition *src, const ch
         dst->is_abstract = src->is_abstract;
     }
     if (lang == CBM_LANG_KOTLIN) {
+        dst->companion_of = src->companion_of ? cbm_arena_strdup(arena, src->companion_of) : NULL;
         pxc_kotlin_types(arena, src, dst);
     }
     return 0;
@@ -1495,20 +1508,68 @@ static char *pxc_kotlin_import_from_metadata(const CBMFileResult *result, const 
     return strdup(path);
 }
 
+/* The function or class `name` of the module `module_qn`, or NULL. */
+static const cbm_gbuf_node_t *pxc_module_callable(const cbm_gbuf_t *gbuf, const char *module_qn,
+                                                  const char *name) {
+    char qn[CBM_SZ_512];
+    int len = snprintf(qn, sizeof(qn), "%s.%s", module_qn, name);
+    if (len <= 0 || (size_t)len >= sizeof(qn)) {
+        return NULL;
+    }
+    const cbm_gbuf_node_t *node = cbm_gbuf_find_by_qn(gbuf, qn);
+    bool callable = node && node->label &&
+                    (strcmp(node->label, "Function") == 0 || strcmp(node->label, "Class") == 0);
+    return callable ? node : NULL;
+}
+
+const cbm_gbuf_node_t *cbm_pxc_es_import_symbol(const cbm_gbuf_t *gbuf, CBMLanguage lang,
+                                                const CBMImport *imp,
+                                                const cbm_gbuf_node_t *target) {
+    if (!imp || !imp->local_name || !target || !target->label || !target->qualified_name ||
+        (strcmp(target->label, "Module") != 0 && strcmp(target->label, "Folder") != 0)) {
+        return target;
+    }
+    const char *module_qn = target->qualified_name;
+    bool by_default = imp->is_default || (imp->member && strcmp(imp->member, "default") == 0);
+    const char *name = by_default ? imp->local_name : imp->member;
+    const cbm_gbuf_node_t *symbol = name ? pxc_module_callable(gbuf, module_qn, name) : NULL;
+    if (!symbol) {
+        name = by_default ? pxc_import_leaf(module_qn) : NULL;
+        symbol = name ? pxc_module_callable(gbuf, module_qn, name) : NULL;
+        return symbol ? symbol : target;
+    }
+    /* The resolver finds a function in the file by its name, but a method only in its class. */
+    bool needed = strcmp(symbol->label, "Class") == 0 || !cbm_pxc_has_cross_lsp(lang);
+    return needed ? symbol : target;
+}
+
+static const CBMImport *pxc_import_of_local(const CBMFileResult *result, const char *local_name) {
+    for (int i = 0; result && i < result->imports.count; i++) {
+        const CBMImport *imp = &result->imports.items[i];
+        if (imp->local_name && strcmp(imp->local_name, local_name) == 0) {
+            return imp;
+        }
+    }
+    return NULL;
+}
+
 /* IMPORTS edges correctly target dependency modules, but Python from-imports
  * also carry a source-level member: `from target import handler` is extracted
  * as module_path=`target.handler` while its edge targets Module `P.target`.
  * Reattach that member only when the raw metadata proves one unique,
  * non-aliased path. The shared Python registry must still materialize the
  * resulting exact QN before it earns CALL_REFERENCE. */
-static char *pxc_import_value_qn(CBMLanguage lang, const CBMFileResult *result,
-                                 const char *local_name, const cbm_gbuf_node_t *target) {
+static char *pxc_import_value_qn(const cbm_gbuf_t *gbuf, CBMLanguage lang,
+                                 const CBMFileResult *result, const char *local_name,
+                                 const cbm_gbuf_node_t *target) {
     if (!target || !target->qualified_name)
         return NULL;
     if (lang == CBM_LANG_KOTLIN)
         return pxc_kotlin_import_from_metadata(result, local_name);
     if (lang != CBM_LANG_PYTHON)
-        return strdup(target->qualified_name);
+        return strdup(
+            cbm_pxc_es_import_symbol(gbuf, lang, pxc_import_of_local(result, local_name), target)
+                ->qualified_name);
 
     bool ambiguous = false;
     const char *path = pxc_unique_import_path(result, local_name, &ambiguous);
@@ -1697,7 +1758,7 @@ int cbm_pxc_build_import_map_ex(const cbm_gbuf_t *gbuf, const char *project_name
         /* An annotation-only import (#1277) binds no CALLS name: it gets no value. */
         bool binds = include_type_only ||
                      cbm_imports_local_binds_runtime_name(result ? &result->imports : NULL, local);
-        char *value = binds ? pxc_import_value_qn(lang, result, local, target) : NULL;
+        char *value = binds ? pxc_import_value_qn(gbuf, lang, result, local, target) : NULL;
         if (!value) {
             free(local);
             continue;
@@ -1978,7 +2039,7 @@ static void pxc_drop_superseded_kt_any(CBMArena *keys, CBMResolvedCallArray *dst
     for (int j = 0; j < src_out->count; j++) {
         const CBMResolvedCall *src = &src_out->items[j];
         if (!src->caller_qn || !src->callee_qn || pxc_is_kt_any_placeholder(src) ||
-            src->site_end_byte <= src->site_start_byte) {
+            cbm_pipeline_lsp_rejected(src) || src->site_end_byte <= src->site_start_byte) {
             continue;
         }
         char *k = pxc_occurrence_key(keys, src);
@@ -3590,8 +3651,13 @@ CBMLSPDef *cbm_pxc_filter_defs_for_file(const CBMModuleDefIndex *idx, CBMLSPDef 
     for (int i = 0; i < idx->def_count; i++) {
         if (selected[i]) {
             out[n] = all_defs[i];
-            /* Its own file may use a nested declaration by its bare name. */
-            if (own_module && out[n].def_module_qn &&
+            /* Its own file may use a nested function by its bare name. A nested class has
+             * that name only inside the class around it, also in its own file. */
+            const char *label = out[n].label;
+            bool is_type =
+                label && (strcmp(label, "Class") == 0 || strcmp(label, "Interface") == 0 ||
+                          strcmp(label, "Enum") == 0 || strcmp(label, "Type") == 0);
+            if (!is_type && own_module && out[n].def_module_qn &&
                 strcmp(out[n].def_module_qn, own_module) == 0) {
                 out[n].is_nested = false;
             }

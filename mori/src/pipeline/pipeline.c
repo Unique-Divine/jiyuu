@@ -10,6 +10,7 @@
  *   6. Post-passes: tests, communities, HTTP links, git history
  *   7. Dump graph buffer to SQLite
  */
+#include "foundation/source_text.h"
 #include "foundation/arena.h" // FIRST: internal/cbm/arena.h shares the CBM_ARENA_H guard and lacks cbm_arena_total
 
 #include "foundation/constants.h"
@@ -71,12 +72,6 @@ enum { CBM_DIR_PERMS = 0755, PL_RING = 4, PL_RING_MASK = 3 };
 #include <unistd.h>
 #define cbm_pipeline_getpid getpid
 #endif
-
-static inline void *intptr_to_ptr(intptr_t v) {
-    void *p;
-    memcpy(&p, &v, sizeof(p));
-    return p;
-}
 
 /* ── Global index lock ─────────────────────────────────────────── */
 /* Prevents concurrent pipeline runs on the same DB file.
@@ -1067,11 +1062,117 @@ static void unresolved_json_free(void *ctx, void *ptr) {
 }
 
 enum {
-    UNRESOLVED_KEY_OVERHEAD = 128,
     UNRESOLVED_INITIAL_ROWS = 64,
     UNRESOLVED_ROW_GROWTH = 2,
-    UNRESOLVED_MAX_SITES = 1000,
     UNRESOLVED_MAX_JSON_BYTES = 128 * 1024,
+};
+
+static bool unresolved_call_is_missing(const CBMResolvedCall *rc) {
+    return rc->kind == CBM_RESOLVED_INVOCATION && rc->strategy &&
+           strcmp(rc->strategy, "lsp_unresolved") == 0 && rc->caller_qn && rc->callee_qn;
+}
+
+static bool unresolved_has_missing_calls(const CBMFileResult *result) {
+    for (int i = 0; i < result->resolved_calls.count; i++) {
+        if (unresolved_call_is_missing(&result->resolved_calls.items[i])) {
+            return true;
+        }
+    }
+    return false;
+}
+
+typedef struct {
+    yyjson_mut_doc *doc;
+    yyjson_mut_val *sites;
+    const CBMFileResult *result;
+    const CBMCallEvidence *evidence;
+} unresolved_list_t;
+
+static bool unresolved_write_site(const unresolved_list_t *list, const CBMResolvedCall *rc,
+                                  const CBMCall *call, const char *caller, const char *candidate) {
+    yyjson_mut_doc *doc = list->doc;
+    yyjson_mut_val *site = yyjson_mut_obj(doc);
+    bool ok =
+        site && yyjson_mut_obj_add_strcpy(doc, site, "caller", caller) &&
+        yyjson_mut_obj_add_strcpy(doc, site, "leaf", cbm_lsp_bare_segment(rc->callee_qn)) &&
+        yyjson_mut_obj_add_uint(doc, site, "start_byte", rc->site_start_byte) &&
+        yyjson_mut_obj_add_uint(doc, site, "end_byte", rc->site_end_byte) &&
+        yyjson_mut_obj_add_uint(doc, site, "source_origin", rc->source_origin) &&
+        yyjson_mut_obj_add_strcpy(doc, site, "reason", rc->reason ? rc->reason : "unresolved");
+    if (ok && call && call->start_line > 0) {
+        ok = yyjson_mut_obj_add_int(doc, site, "line", call->start_line);
+    }
+    if (ok && candidate) {
+        ok = yyjson_mut_obj_add_strcpy(doc, site, "candidate", candidate);
+    }
+    return ok && yyjson_mut_arr_add_val(list->sites, site);
+}
+
+static bool unresolved_write_cut(const unresolved_list_t *list) {
+    yyjson_mut_val *marker = yyjson_mut_obj(list->doc);
+    return marker && yyjson_mut_obj_add_bool(list->doc, marker, "truncated", true) &&
+           yyjson_mut_arr_add_val(list->sites, marker);
+}
+
+static bool unresolved_read_missing(const void *data, int index, cbm_unresolved_call_t *out) {
+    const unresolved_list_t *list = data;
+    const CBMResolvedCall *rc = &list->result->resolved_calls.items[index];
+    if (!unresolved_call_is_missing(rc)) {
+        return false;
+    }
+    *out = (cbm_unresolved_call_t){.leaf = cbm_lsp_bare_segment(rc->callee_qn),
+                                   .caller = rc->caller_qn,
+                                   .reason = rc->reason,
+                                   .start = rc->site_start_byte,
+                                   .end = rc->site_end_byte,
+                                   .origin = (uint32_t)rc->source_origin};
+    return true;
+}
+
+static bool unresolved_read_call(const void *data, int index, cbm_unresolved_call_t *out) {
+    const unresolved_list_t *list = data;
+    const CBMCall *call = &list->result->calls.items[index];
+    if (!call->callee_name || call->site_end_byte <= call->site_start_byte) {
+        return false;
+    }
+    const CBMCallEvidence *evidence = list->evidence ? &list->evidence[index] : NULL;
+    *out = (cbm_unresolved_call_t){.leaf = cbm_lsp_bare_segment(call->callee_name),
+                                   .caller = call->enclosing_func_qn,
+                                   .candidate = evidence ? evidence->candidate_qn : NULL,
+                                   .start = call->site_start_byte,
+                                   .end = call->site_end_byte,
+                                   .origin = (uint32_t)call->source_origin,
+                                   .has_edge = evidence && evidence->calls_emitted};
+    return true;
+}
+
+static bool unresolved_put_site(void *data, int missing, int call_index) {
+    const unresolved_list_t *list = data;
+    const CBMResolvedCall *rc = &list->result->resolved_calls.items[missing];
+    const CBMCall *call = call_index >= 0 ? &list->result->calls.items[call_index] : NULL;
+    const char *caller = call && call->enclosing_func_qn ? call->enclosing_func_qn : rc->caller_qn;
+    const char *candidate = call && list->evidence ? list->evidence[call_index].candidate_qn : NULL;
+    return unresolved_write_site(list, rc, call, caller, candidate);
+}
+
+/* unresolved_calls.rs chooses the entries. */
+static bool unresolved_collect(unresolved_list_t *list) {
+    const cbm_unresolved_source_t source = {
+        .missing = unresolved_read_missing,
+        .missing_count = list->result->resolved_calls.count,
+        .call = unresolved_read_call,
+        .call_count = list->result->calls.count,
+        .put = unresolved_put_site,
+    };
+    int cut = cbm_rust_unresolved_sites(&source, list);
+    return cut >= 0 && (cut == 0 || unresolved_write_cut(list));
+}
+
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+/* The C code that unresolved_calls.rs replaces, for comparison. */
+enum {
+    UNRESOLVED_KEY_OVERHEAD = 128,
+    UNRESOLVED_MAX_SITES = 1000,
     UNRESOLVED_SITE_OVERHEAD = 256,
     UNRESOLVED_TRUNCATION_RESERVE = 32,
     UNRESOLVED_JSON_ARRAY_BYTES = 2,
@@ -1102,8 +1203,7 @@ typedef struct {
 } unresolved_carrier_t;
 
 typedef struct {
-    yyjson_mut_doc *doc;
-    yyjson_mut_val *sites;
+    const unresolved_list_t *list;
     CBMHashTable *carriers;
     CBMHashTable *seen;
     const CBMFileResult *result;
@@ -1135,23 +1235,6 @@ static void unresolved_capture_free(unresolved_capture_t *capture) {
         cbm_ht_foreach(capture->seen, unresolved_key_free, NULL);
         cbm_ht_free(capture->seen);
     }
-    if (capture->doc) {
-        yyjson_mut_doc_free(capture->doc);
-    }
-}
-
-static bool unresolved_call_is_missing(const CBMResolvedCall *rc) {
-    return rc->kind == CBM_RESOLVED_INVOCATION && rc->strategy &&
-           strcmp(rc->strategy, "lsp_unresolved") == 0 && rc->caller_qn && rc->callee_qn;
-}
-
-static bool unresolved_has_missing_calls(const CBMFileResult *result) {
-    for (int i = 0; i < result->resolved_calls.count; i++) {
-        if (unresolved_call_is_missing(&result->resolved_calls.items[i])) {
-            return true;
-        }
-    }
-    return false;
 }
 
 static size_t unresolved_json_char_bytes(unsigned char ch) {
@@ -1277,23 +1360,8 @@ static bool unresolved_append_site(unresolved_capture_t *capture, const CBMResol
         capture->truncated = true;
         return true;
     }
-    yyjson_mut_doc *doc = capture->doc;
-    yyjson_mut_val *site = yyjson_mut_obj(doc);
-    bool ok =
-        site && yyjson_mut_obj_add_strcpy(doc, site, "caller", caller) &&
-        yyjson_mut_obj_add_strcpy(doc, site, "leaf", leaf) &&
-        yyjson_mut_obj_add_uint(doc, site, "start_byte", rc->site_start_byte) &&
-        yyjson_mut_obj_add_uint(doc, site, "end_byte", rc->site_end_byte) &&
-        yyjson_mut_obj_add_uint(doc, site, "source_origin", rc->source_origin) &&
-        yyjson_mut_obj_add_strcpy(doc, site, "reason", rc->reason ? rc->reason : "unresolved");
-    if (ok && call && call->start_line > 0) {
-        ok = yyjson_mut_obj_add_int(doc, site, "line", call->start_line);
-    }
-    if (ok && candidate) {
-        ok = yyjson_mut_obj_add_strcpy(doc, site, "candidate", candidate);
-    }
     capture->json_bytes += site_bytes;
-    return ok && yyjson_mut_arr_add_val(capture->sites, site);
+    return unresolved_write_site(capture->list, rc, call, caller, candidate);
 }
 
 static bool unresolved_collect_site(unresolved_capture_t *capture, const CBMResolvedCall *rc) {
@@ -1345,13 +1413,64 @@ static bool unresolved_collect_sites(unresolved_capture_t *capture) {
             return false;
         }
     }
-    if (capture->truncated) {
-        yyjson_mut_val *marker = yyjson_mut_obj(capture->doc);
-        return marker && yyjson_mut_obj_add_bool(capture->doc, marker, "truncated", true) &&
-               yyjson_mut_arr_add_val(capture->sites, marker);
-    }
-    return true;
+    return !capture->truncated || unresolved_write_cut(capture->list);
 }
+
+static bool unresolved_collect_c(unresolved_list_t *list) {
+    unresolved_capture_t capture = {.list = list,
+                                    .carriers = cbm_ht_create_in(CBM_MEM_CLASS_RESOLVE, 0),
+                                    .seen = cbm_ht_create_in(CBM_MEM_CLASS_RESOLVE, 0),
+                                    .result = list->result,
+                                    .evidence = list->evidence,
+                                    .json_bytes = UNRESOLVED_JSON_ARRAY_BYTES +
+                                                  UNRESOLVED_TRUNCATION_RESERVE};
+    bool ok = capture.carriers && capture.seen && unresolved_build_carriers(&capture) &&
+              unresolved_collect_sites(&capture);
+    unresolved_capture_free(&capture);
+    return ok;
+}
+#endif
+
+/* The stored text of the unresolved calls, or NULL if there are none. */
+static bool unresolved_detail(const CBMFileResult *result, const CBMCallEvidence *evidence,
+                              bool (*collect)(unresolved_list_t *list), char **detail) {
+    *detail = NULL;
+    yyjson_alc allocator = {.malloc = unresolved_json_alloc,
+                            .realloc = unresolved_json_realloc,
+                            .free = unresolved_json_free};
+    unresolved_list_t list = {
+        .doc = yyjson_mut_doc_new(&allocator), .result = result, .evidence = evidence};
+    list.sites = list.doc ? yyjson_mut_arr(list.doc) : NULL;
+    bool ok = list.sites != NULL;
+    if (ok) {
+        yyjson_mut_doc_set_root(list.doc, list.sites);
+        ok = collect(&list);
+    }
+    if (ok && yyjson_mut_arr_size(list.sites) > 0) {
+        *detail = cbm_json_write_text(list.doc, &allocator, NULL);
+        /* The estimate reserves overhead and escaping. Enforce the serialized
+         * limit as well, before any detail is transferred to persistence. */
+        ok = *detail && strlen(*detail) <= UNRESOLVED_MAX_JSON_BYTES;
+    }
+    if (!ok) {
+        cbm_free(CBM_MEM_CLASS_RESOLVE, *detail);
+        *detail = NULL;
+    }
+    yyjson_mut_doc_free(list.doc);
+    return ok;
+}
+
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+bool cbm_pipeline_test_unresolved(bool rust, const CBMFileResult *result,
+                                  const CBMCallEvidence *evidence, char **detail) {
+    return unresolved_detail(result, evidence, rust ? unresolved_collect : unresolved_collect_c,
+                             detail);
+}
+
+void cbm_pipeline_test_unresolved_free(char *detail) {
+    cbm_free(CBM_MEM_CLASS_RESOLVE, detail);
+}
+#endif
 
 /* Caller holds unresolved_mutex. Ownership transfers only on success. */
 static bool unresolved_append_row(cbm_pipeline_t *p, const char *path, const char *detail) {
@@ -1383,33 +1502,13 @@ void cbm_pipeline_record_unresolved_calls(cbm_pipeline_t *p, const char *rel_pat
     if (!unresolved_has_missing_calls(result)) {
         return;
     }
-    yyjson_alc allocator = {.malloc = unresolved_json_alloc,
-                            .realloc = unresolved_json_realloc,
-                            .free = unresolved_json_free};
-    unresolved_capture_t capture = {.doc = yyjson_mut_doc_new(&allocator),
-                                    .carriers = cbm_ht_create_in(CBM_MEM_CLASS_RESOLVE, 0),
-                                    .seen = cbm_ht_create_in(CBM_MEM_CLASS_RESOLVE, 0),
-                                    .result = result,
-                                    .evidence = evidence,
-                                    .json_bytes = UNRESOLVED_JSON_ARRAY_BYTES +
-                                                  UNRESOLVED_TRUNCATION_RESERVE};
-    capture.sites = capture.doc ? yyjson_mut_arr(capture.doc) : NULL;
-    bool ok = capture.doc && capture.carriers && capture.seen && capture.sites;
-    if (capture.doc) {
-        yyjson_mut_doc_set_root(capture.doc, capture.sites);
-    }
-    ok = ok && unresolved_build_carriers(&capture) && unresolved_collect_sites(&capture);
-    if (ok && yyjson_mut_arr_size(capture.sites) > 0) {
-        char *detail = cbm_json_write_text(capture.doc, &allocator, NULL);
+    char *detail = NULL;
+    bool ok = unresolved_detail(result, evidence, unresolved_collect, &detail);
+    if (detail) {
         char *path = cbm_mem_strdup(CBM_MEM_CLASS_RESOLVE, rel_path);
-        /* The estimate reserves overhead and escaping. Enforce the serialized
-         * limit as well, before any detail is transferred to persistence. */
-        ok = detail && strlen(detail) <= UNRESOLVED_MAX_JSON_BYTES;
-        if (ok) {
-            cbm_mutex_lock(&p->unresolved_mutex);
-            ok = unresolved_append_row(p, path, detail);
-            cbm_mutex_unlock(&p->unresolved_mutex);
-        }
+        cbm_mutex_lock(&p->unresolved_mutex);
+        ok = unresolved_append_row(p, path, detail);
+        cbm_mutex_unlock(&p->unresolved_mutex);
         if (!ok) {
             cbm_free(CBM_MEM_CLASS_RESOLVE, detail);
             cbm_free(CBM_MEM_CLASS_RESOLVE, path);
@@ -1418,7 +1517,6 @@ void cbm_pipeline_record_unresolved_calls(cbm_pipeline_t *p, const char *rel_pat
     if (!ok) {
         p->unresolved_capture_failed = true;
     }
-    unresolved_capture_free(&capture);
 }
 
 void cbm_pipeline_mark_unresolved_capture_failed(cbm_pipeline_t *p) {
@@ -2056,6 +2154,12 @@ static void free_seen_dir_key(const char *key, void *val, void *ud) {
     free((void *)key);
 }
 
+static inline void *intptr_to_ptr(intptr_t v) {
+    void *p;
+    memcpy(&p, &v, sizeof(p));
+    return p;
+}
+
 /* Walk directory chain upward, creating Folder nodes and CONTAINS_FOLDER edges. */
 static void create_folder_chain(const char *project, cbm_gbuf_t *gbuf, const char *root_qn,
                                 const cbm_stem_marks_t *marks, const char *dir,
@@ -2276,9 +2380,9 @@ static bool want_string_refs(const CBMFileResult *header) {
     return header->string_refs.count > 0;
 }
 
-static void cbm_pipeline_process_infra_bindings(const cbm_pipeline_ctx_t *ctx, cbm_gbuf_t *gbuf,
-                                                const cbm_file_info_t *files,
-                                                CBMFileResult **result_cache, int file_count) {
+void cbm_pipeline_process_infra_bindings(const cbm_pipeline_ctx_t *ctx, cbm_gbuf_t *gbuf,
+                                         const cbm_file_info_t *files, CBMFileResult **result_cache,
+                                         int file_count) {
     int bindings = 0;
     for (int i = 0; i < file_count; i++) {
         bool loaded = false;
@@ -2317,6 +2421,14 @@ static void upsert_infra_route(cbm_gbuf_t *gbuf, const CBMStringRef *sr, const c
 /* infra_routes.rs has the rules. A secret never becomes a route. */
 static bool infra_url_denied(const CBMStringRef *sr) {
     return cbm_rust_infra_url_denied(sr->value, sr->key_path) || cbm_is_secret_value(sr->value);
+}
+
+static bool infra_url(const CBMStringRef *sr) {
+    return sr->kind == CBM_STRREF_URL && sr->value && strstr(sr->value, "://");
+}
+
+bool cbm_pipeline_names_infra_route(const CBMStringRef *sr) {
+    return infra_url(sr) && !infra_url_denied(sr);
 }
 
 #if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
@@ -2521,9 +2633,9 @@ unsigned cbm_pipeline_test_infra_rules(bool rust, const char *repo, const char *
 }
 #endif
 
-static void cbm_pipeline_extract_infra_routes(const cbm_pipeline_ctx_t *ctx, cbm_gbuf_t *gbuf,
-                                              const cbm_file_info_t *files,
-                                              CBMFileResult **result_cache, int file_count) {
+void cbm_pipeline_extract_infra_routes(const cbm_pipeline_ctx_t *ctx, cbm_gbuf_t *gbuf,
+                                       const cbm_file_info_t *files, CBMFileResult **result_cache,
+                                       int file_count) {
     /* DENY-WINS-BY-VALUE: the same URL is often extracted as several string_refs
      * at different key_path granularities (full path, leaf key, flat). The Route
      * node is keyed by VALUE, so it would be minted if ANY granularity passed the
@@ -2550,7 +2662,7 @@ static void cbm_pipeline_extract_infra_routes(const cbm_pipeline_ctx_t *ctx, cbm
             }
             for (int si = 0; si < r->string_refs.count; si++) {
                 const CBMStringRef *sr = &r->string_refs.items[si];
-                if (sr->kind != CBM_STRREF_URL || !sr->value || !strstr(sr->value, "://")) {
+                if (!infra_url(sr)) {
                     continue;
                 }
                 if (pass == 0) {
@@ -2732,7 +2844,7 @@ static void log_result_census(const char *tag, CBMFileResult **cache, int file_c
                             census_len(def->alias_target) + census_len(def->usings) +
                             census_len(def->lambda_receiver) + census_len(def->lambda_it) +
                             census_len(def->declared_type) + census_len(def->parent_types) +
-                            census_len(def->constructor_parameters);
+                            census_len(def->constructor_parameters) + census_len(def->companion_of);
         }
         for (int c = 0; c < r->calls.count; c++) {
             const CBMCall *call = &r->calls.items[c];
@@ -2956,6 +3068,9 @@ CBMMacroTable *cbm_build_macro_table_from_files(const cbm_file_info_t *files, in
             if (src) {
                 size_t nread = fread(src, 1, (size_t)fsize, f);
                 src[nread] = '\0';
+                src = cbm_source_text(CBM_SOURCE_MALLOC, src, &nread, 1);
+            }
+            if (src) {
                 cbm_parse_inc_file(mt, &mt->arena, src);
                 free(src);
             }
@@ -3901,14 +4016,67 @@ static bool stage_replace_doc_links(cbm_stage_write_t *run, const cbm_doc_link_r
            CBM_STORE_OK;
 }
 
+/* Write the coverage rows once more, because the store makes the graph of files
+ * with gaps from them. */
+static bool stage_refresh_coverage(cbm_store_t *store, const char *project) {
+    cbm_coverage_row_t *rows = NULL;
+    int count = 0;
+    cbm_coverage_meta_t meta = {0};
+    bool ok = cbm_store_coverage_get(store, project, &rows, &count) == CBM_STORE_OK &&
+              cbm_store_coverage_meta_get(store, project, &meta) == CBM_STORE_OK &&
+              cbm_store_coverage_replace_ex(store, project, rows, count, &meta) == CBM_STORE_OK;
+    cbm_store_coverage_meta_clear(&meta);
+    cbm_store_free_coverage(rows, count);
+    return ok;
+}
+
+/* A full build has nothing of a file that Mori may not read. What the index had
+ * of it stays. Without that index, the reply still names the file. */
+static void stage_keep_closed_files(cbm_stage_write_t *run) {
+    cbm_pipeline_t *p = run->generation->built_by;
+    if (!p || !p->live_db_path || p->ignored_count == 0) {
+        return;
+    }
+    const char **paths = malloc((size_t)p->ignored_count * sizeof(*paths));
+    size_t count = 0;
+    for (int i = 0; paths && i < p->ignored_count; i++) {
+        if (strcmp(p->ignored_files[i].reason, "no-permission") == 0) {
+            paths[count++] = p->ignored_files[i].rel_path;
+        }
+    }
+    cbm_store_t *old = count > 0 ? cbm_store_open_path_query(p->live_db_path) : NULL;
+    int format = 0;
+    if (old && cbm_store_get_format_version(old, &format) == CBM_STORE_OK &&
+        format == CBM_INDEX_FORMAT_VERSION) {
+        int kept = cbm_rust_keep_closed_files(old, run->store, p->project_name, paths, count,
+                                              CBM_SEMANTIC_INDEX_VERSION);
+        if (kept < 0) {
+            cbm_log_warn("pipeline.closed_files", "kept", "none", "reason", "read_or_write_failed");
+        } else if (kept > 0) {
+            cbm_log_info("pipeline.closed_files", "kept", itoa_buf(kept));
+            if (!stage_refresh_coverage(run->store, p->project_name)) {
+                cbm_log_warn("pipeline.closed_files", "coverage", "refresh_failed");
+            }
+            cbm_pipeline_set_committed_counts(p, cbm_store_count_nodes(run->store, p->project_name),
+                                              cbm_store_count_edges(run->store, p->project_name));
+        }
+    }
+    cbm_store_close(old);
+    free(paths);
+}
+
 static bool stage_write_doc_links(cbm_stage_write_t *run) {
     const cbm_pipeline_generation_t *g = run->generation;
     if (g->doc_links_failed) {
         cbm_log_error("doc_links.error", "phase", "publish", "reason", "layer_failed", "project",
                       g->project);
     }
-    return cbm_rust_stage_write_doc_links(run, g->doc_link_rows, g->doc_link_row_count,
-                                          g->doc_links_failed, stage_replace_doc_links);
+    bool ok = cbm_rust_stage_write_doc_links(run, g->doc_link_rows, g->doc_link_row_count,
+                                             g->doc_links_failed, stage_replace_doc_links);
+    if (ok) {
+        stage_keep_closed_files(run);
+    }
+    return ok;
 }
 
 static bool staged_generation_cancelled(void *opaque) {
@@ -4264,8 +4432,9 @@ static int final_manifest_build(cbm_final_manifest_gate_t *run) {
 
 static bool final_manifest_equal_ordinary(cbm_final_manifest_gate_t *run) {
     final_manifest_observe(run, 'O');
-    return cbm_pipeline_settle_manifest(run->baseline, run->baseline_count, &run->manifest,
-                                        &run->manifest_count, NULL, 0);
+    return cbm_pipeline_settle_manifest(run->pipeline->repo_path, run->baseline,
+                                        run->baseline_count, &run->manifest, &run->manifest_count,
+                                        NULL, 0);
 }
 
 static bool final_manifest_equal_frozen(cbm_final_manifest_gate_t *run) {
@@ -4397,6 +4566,7 @@ static void generation_dump_coverage(cbm_generation_dump_t *dump) {
         .doc_links_failed = p->doc_links_failed || !p->doc_links_ran,
         .doc_candidates = p->doc_candidates,
         .doc_candidate_count = p->doc_candidate_count,
+        .built_by = p,
     };
 }
 
@@ -4806,9 +4976,25 @@ static int pipeline_discover(cbm_pipeline_t *p, const cbm_discover_opts_t *opts,
     if (listed) {
         return cbm_pipeline_frozen_listed_files(p, files, file_count);
     }
-    return cbm_discover_ex2(p->repo_path, opts, files, file_count, &p->excluded_dirs,
-                            &p->excluded_count, &p->ignored_files, &p->ignored_count,
-                            &p->ignored_total);
+    int rc = cbm_discover_ex2(p->repo_path, opts, files, file_count, &p->excluded_dirs,
+                              &p->excluded_count, &p->ignored_files, &p->ignored_count,
+                              &p->ignored_total);
+    if (rc != 0 || (*file_count > 0 && !p->frozen)) {
+        return rc;
+    }
+    /* An empty index must not replace a good one, and a frozen index must have
+     * every file. A closed folder does not stop a run: what the index has of it
+     * stays. */
+    for (int i = 0; i < p->ignored_count; i++) {
+        char path[CBM_SZ_4K];
+        (void)snprintf(path, sizeof(path), "%s/%s", p->repo_path, p->ignored_files[i].rel_path);
+        if (strcmp(p->ignored_files[i].reason, "no-permission") == 0 && !cbm_is_dir(path)) {
+            cbm_log_error("pipeline.err", "reason", "no_permission", "path",
+                          p->ignored_files[i].rel_path);
+            return CBM_DISCOVER_ERROR;
+        }
+    }
+    return 0;
 }
 
 struct cbm_staged_run {
@@ -5677,7 +5863,8 @@ int cbm_pipeline_run(cbm_pipeline_t *p) {
     return cbm_rust_source_run(&run, &ops);
 }
 
-/* Frozen candidate publication: a private destination, never artifact export. */
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+/* The C code that frozen_destination.rs replaces, for comparison. */
 static bool frozen_separator(char c) {
 #ifdef _WIN32
     return c == '/' || c == '\\';
@@ -5778,6 +5965,21 @@ static cbm_pipeline_frozen_status_t frozen_check_directories(cbm_pipeline_frozen
     }
     return frozen_absent_destination(p->db_path);
 }
+
+int cbm_pipeline_test_frozen_directories(bool rust, const char *root, const char *db,
+                                         char *seen_root, char *seen_parent, bool initial) {
+    if (rust)
+        return cbm_rust_frozen_directories(root, db, seen_root, seen_parent, initial);
+    cbm_pipeline_t pipeline = {.repo_path = (char *)root, .db_path = (char *)db};
+    cbm_pipeline_frozen_t owner = {.pipeline = &pipeline};
+    memcpy(owner.canonical_root, seen_root, CBM_SZ_4K);
+    memcpy(owner.canonical_parent, seen_parent, CBM_SZ_4K);
+    int status = frozen_check_directories(&owner, initial);
+    memcpy(seen_root, owner.canonical_root, CBM_SZ_4K);
+    memcpy(seen_parent, owner.canonical_parent, CBM_SZ_4K);
+    return status;
+}
+#endif
 
 typedef struct {
     int ok;
@@ -5943,8 +6145,9 @@ static cbm_pipeline_frozen_status_t frozen_commit(cbm_pipeline_t *p, const char 
     int rc = p->rename_hook ? p->rename_hook(stage, p->db_path, p->rename_hook_ctx)
                             : cbm_rename_noreplace(stage, p->db_path);
     if (rc != 0) {
-        cbm_pipeline_frozen_status_t absence = frozen_absent_destination(p->db_path);
-        return absence == CBM_PIPELINE_FROZEN_DEST_EXISTS ? absence : CBM_PIPELINE_FROZEN_IO;
+        return cbm_rust_frozen_absent(p->db_path) == CBM_PIPELINE_FROZEN_DEST_EXISTS
+                   ? CBM_PIPELINE_FROZEN_DEST_EXISTS
+                   : CBM_PIPELINE_FROZEN_IO;
     }
     cbm_path_info_t info;
     if (cbm_path_info_utf8(p->db_path, &info) != CBM_PATH_INFO_OK || !info.is_regular ||
@@ -5997,7 +6200,9 @@ static bool frozen_lifecycle_cancelled(const cbm_frozen_run_t *run) {
 }
 
 static int frozen_lifecycle_directories(const cbm_frozen_run_t *run, bool initial) {
-    return frozen_check_directories(run->owner, initial);
+    cbm_pipeline_frozen_t *owner = run->owner;
+    return cbm_rust_frozen_directories(owner->pipeline->repo_path, owner->pipeline->db_path,
+                                       owner->canonical_root, owner->canonical_parent, initial);
 }
 
 static bool frozen_lifecycle_create_stage(cbm_frozen_run_t *run) {
