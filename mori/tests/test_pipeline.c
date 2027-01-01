@@ -19848,6 +19848,99 @@ static int count_edges_with(cbm_store_t *s, const char *project, const char *typ
 
 /* A name that an import takes is no symbol with the name of a part of its path (jiyuu#2161). If the
  * symbol lies in the file that the path names, the import goes to the module of this file. */
+/* A path below a package names a file in the folder of the package, not below its entry
+ * (jiyuu#2173). */
+TEST(pipeline_import_of_a_file_below_a_package) {
+#define WORDS(name) "export function " name "(a) {\n  return a;\n}\n"
+#define USE(path, from, name)                                                            \
+    "import { " name " } from '" path "';\nexport function " from "() {\n  return " name \
+    "('a');\n}\n"
+    static const char *const files[][2] = {
+        {"packages/kit/package.json", "{\"name\": \"@acme/kit\", \"main\": \"./index.ts\"}"},
+        {"packages/kit/index.ts", "export {};\n"},
+        {"packages/kit/locale/words.ts", WORDS("pick")},
+        {"packages/kit/menu/index.ts", WORDS("open")},
+        {"packages/kit/tool.config.ts", WORDS("setup")},
+        {"other/words.ts", WORDS("pick") WORDS("open") WORDS("setup") WORDS("gone")},
+        {"app/file.ts", USE("@acme/kit/locale/words", "file", "pick")},
+        {"app/ending.ts", USE("@acme/kit/locale/words.js", "ending", "pick")},
+        {"app/folder.ts", USE("@acme/kit/menu", "folder", "open")},
+        {"app/dotted.ts", USE("@acme/kit/tool.config", "dotted", "setup")},
+        {"app/missing.ts", USE("@acme/kit/generated/words", "missing", "gone")},
+        /* No main, and the sources are below src/. */
+        {"packages/plain/package.json", "{\"name\": \"plain\"}"},
+        {"packages/plain/src/deep/hue.ts", WORDS("tint")},
+        {"other/hue.ts", WORDS("tint") WORDS("shade") WORDS("fade")},
+        {"app/short.ts", USE("plain/deep/hue", "short_path", "tint")},
+        /* exports: a name of its own, and a pattern to files that are built. */
+        {"packages/ex/package.json",
+         "{\"name\": \"@acme/ex\", \"exports\": {\".\": \"./dist/index.js\", "
+         "\"./color\": {\"types\": \"./dist/hue.d.ts\", \"import\": {\"default\": "
+         "\"./dist/hue.js\"}}, \"./x/*\": \"./dist/parts/*.js\"}}"},
+        {"packages/ex/src/hue.ts", WORDS("shade")},
+        {"packages/ex/src/parts/low.ts", WORDS("fade")},
+        {"app/named.ts", USE("@acme/ex/color", "named", "shade")},
+        {"app/pattern.ts", USE("@acme/ex/x/low", "pattern", "fade")},
+    };
+#undef WORDS
+#undef USE
+    static const struct {
+        const char *type;
+        const char *from;
+        const char *to;
+        int count;
+    } want[] = {
+        {"CALLS", ".file.file", ".locale.words.pick", 1},
+        {"IMPORTS", ".file.ts.__file__", ".locale.words", 1},
+        {"CALLS", ".ending.ending", ".locale.words.pick", 1},
+        {"CALLS", ".folder.folder", ".kit.menu.open", 1},
+        {"IMPORTS", ".folder.ts.__file__", ".kit.menu", 1},
+        {"CALLS", ".dotted.dotted", "config.setup", 1},
+        {"IMPORTS", ".missing.ts.__file__", ".packages", 0},
+        {"CALLS", ".short.short_path", ".src.deep.hue.tint", 1},
+        {"CALLS", ".named.named", ".ex.src.hue.shade", 1},
+        {"CALLS", ".pattern.pattern", ".src.parts.low.fade", 1},
+    };
+    /* More than 50 files take pass_parallel.c, fewer pass_calls.c. */
+    for (int fillers = 0; fillers <= 52; fillers += 52) {
+        char tmp[256];
+        snprintf(tmp, sizeof(tmp), "/tmp/cbm_import_symbol_XXXXXX");
+        ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
+        for (size_t i = 0; i < sizeof(files) / sizeof(files[0]); i++) {
+            write_temp_file(tmp, files[i][0], files[i][1]);
+        }
+        for (int i = 0; i < fillers; i++) {
+            char name[64];
+            char body[64];
+            snprintf(name, sizeof(name), "pad/filler%d.js", i);
+            snprintf(body, sizeof(body), "function pad%d() {}\n", i);
+            write_temp_file(tmp, name, body);
+        }
+        char db_path[512];
+        snprintf(db_path, sizeof(db_path), "%s/imports.db", tmp);
+        cbm_pipeline_t *p = cbm_pipeline_new(tmp, db_path, CBM_MODE_FULL);
+        ASSERT_NOT_NULL(p);
+        ASSERT_EQ(cbm_pipeline_run(p), 0);
+        cbm_store_t *s = cbm_store_open_path(db_path);
+        ASSERT_NOT_NULL(s);
+        const char *project = cbm_pipeline_project_name(p);
+        int wrong = 0;
+        for (size_t i = 0; i < sizeof(want) / sizeof(want[0]); i++) {
+            int count = count_edges_with(s, project, want[i].type, want[i].from, want[i].to, NULL);
+            if (count != want[i].count) {
+                printf("  %d fillers: %s %s -> %s: %d\n", fillers, want[i].type, want[i].from,
+                       want[i].to, count);
+                wrong++;
+            }
+        }
+        ASSERT_EQ(wrong, 0);
+        cbm_store_close(s);
+        cbm_pipeline_free(p);
+        th_rmtree(tmp);
+    }
+    PASS();
+}
+
 TEST(pipeline_import_names_no_symbol_of_its_path) {
 #define USE(import, name, call) import "\nexport function " name "() {\n  return " call ";\n}\n"
 #define TWO(name)                                                           \
@@ -19899,6 +19992,7 @@ TEST(pipeline_import_names_no_symbol_of_its_path) {
         {"site/tsconfig.json", "{\"compilerOptions\": {\"baseUrl\": \"src\"}}"},
         {"site/src/knob.ts", TWO("knob")},
         {"site/src/user/base.ts", USE("import { ofknob } from 'knob';", "base", "ofknob(1)")},
+        {"pkg/package.json", "{\"name\": \"@acme/pkg\"}"},
         {"pkg/src/user/sub.ts",
          USE("import { ofgauge } from '@acme/pkg/shared/gauge';", "sub", "ofgauge(1)")},
     };
@@ -47410,6 +47504,7 @@ SUITE(pipeline) {
     RUN_TEST(pipeline_hint_goes_before_nested_script_functions);
     RUN_TEST(pipeline_unpacked_names_keep_nested_script_functions);
     RUN_TEST(pipeline_bare_call_leaves_nested_script_functions);
+    RUN_TEST(pipeline_import_of_a_file_below_a_package);
     RUN_TEST(pipeline_import_names_no_symbol_of_its_path);
     RUN_TEST(pipeline_csharp_types_with_one_full_name);
     RUN_TEST(pipeline_kotlin_types_of_other_files);

@@ -1,7 +1,7 @@
 //! Literal manifest readers. The order of returned rows is part of package
 //! precedence, including duplicate Composer keys and Python's src-layout entry.
 
-use super::json::Document;
+use super::json::{Document, Value};
 use super::{PATH_LIMIT, c_bytes, dirname, trimmed_c_string};
 use std::ffi::{CStr, c_char, c_int};
 
@@ -21,6 +21,21 @@ pub(super) enum Manifest {
 }
 
 // Keep the native path limit, including for unusually wide Composer maps.
+/// Keys of `package.json` in the map that no import can have. Their values are
+/// paths: the folder of the package, and the targets of `exports` in it.
+pub(super) const FOLDER_KEY: &[u8] = b"=";
+pub(super) const EXPORT_KEY: &[u8] = b"=>";
+
+/// The file of an `exports` entry, without the types that go with it.
+fn export_target<'a>(value: Value<'a>, depth: u8) -> Option<&'a [u8]> {
+    value.string().or_else(|| {
+        [c"import", c"default", c"require"]
+            .into_iter()
+            .filter(|_| depth > 0)
+            .find_map(|key| export_target(value.get(key), depth - 1))
+    })
+}
+
 struct EntryPath {
     bytes: [u8; PATH_LIMIT],
     len: usize,
@@ -121,6 +136,19 @@ impl Manifest {
                                 .filter(|&position| bytes[position] == b'.')
                                 .unwrap_or(bytes.len());
                             emit(name, &bytes[..end]);
+                        }
+                        emit(&[FOLDER_KEY, name].concat(), dir);
+                        for (key, value) in root.get(c"exports").pairs() {
+                            if let Some(sub) = key
+                                .string()
+                                .and_then(|key| key.strip_prefix(b"./"))
+                                && let Some(target) = export_target(value, 3)
+                            {
+                                emit(
+                                    &[EXPORT_KEY, name, b"/", sub].concat(),
+                                    target.strip_prefix(b"./").unwrap_or(target),
+                                );
+                            }
                         }
                     }
                 }

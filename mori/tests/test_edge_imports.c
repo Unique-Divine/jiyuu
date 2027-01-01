@@ -2657,7 +2657,12 @@ TEST(ei_pkgmap_manifest_rows_preserve_precedence) {
         snprintf(rel, sizeof(rel), "nested/%s", single[i].basename);
         ASSERT_TRUE(cbm_pkgmap_try_parse(single[i].basename, rel, single[i].source,
                                         (int)strlen(single[i].source), &entries));
-        ASSERT_EQ(entries.count, 1);
+        /* package.json also gives the folder of the package. */
+        ASSERT_EQ(entries.count, i == 0 ? 2 : 1);
+        if (i == 0) {
+            ASSERT_STR_EQ("=node", entries.items[1].pkg_name);
+            ASSERT_STR_EQ("nested", entries.items[1].entry_rel);
+        }
         ASSERT_STR_EQ(single[i].name, entries.items[0].pkg_name);
         ASSERT_STR_EQ(single[i].entry, entries.items[0].entry_rel);
         ASSERT_STR_EQ(rel, entries.items[0].source_rel);

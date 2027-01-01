@@ -527,6 +527,12 @@ fn generic<'a>(
         return Some(target);
     }
 
+    if lang == Language::Other
+        && let Some(target) = super::package_file::below_package(res, path)
+    {
+        return target;
+    }
+
     if lang == Language::Rust
         && !php
         && res.modules.source.is_some()
