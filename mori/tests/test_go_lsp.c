@@ -318,6 +318,153 @@ TEST(golsp_type_switch_parts) {
     PASS();
 }
 
+/* Each variable of a package has its own type, alone or in a group. */
+TEST(golsp_package_variable_types) {
+    static const struct {
+        const char *code;
+        const char *right;
+        const char *wrong;
+    } cases[] = {
+        {"var (\n\ts = Make()\n)\n\nfunc Run() { s.Add() }", "Shelf.Add", "Cart.Add"},
+        {"var (\n\ta, b = Both()\n)\n\nfunc Run() { a.Add() }", "Cart.Add", "Shelf.Add"},
+        {"var (\n\t_, b = Both()\n)\n\nfunc Run() { b.Add() }", "Shelf.Add", "Cart.Add"},
+        {"var a, b = Both()\n\nfunc Run() { b.Add() }", "Shelf.Add", "Cart.Add"},
+        {"var (\n\ta, b = MakeCart(), Make()\n)\n\nfunc Run() { b.Add() }", "Shelf.Add",
+         "Cart.Add"},
+        {"var a, b = MakeCart(), Make()\n\nfunc Run() { b.Add() }", "Shelf.Add", "Cart.Add"},
+        {"var a, b, c = Make(), /* x */ MakeCart(), Make()\n\nfunc Run() { c.Add() }", "Shelf.Add",
+         "Cart.Add"},
+        {"var a, b = Make(), // first\n\tMake()\n\nfunc Run() { b.Add() }", "Shelf.Add",
+         "Cart.Add"},
+        {"var a, /* x */ b = MakeCart(), Make()\n\nfunc Run() { b.Add() }", "Shelf.Add",
+         "Cart.Add"},
+        {"func Run() { var a *Cart; var b *Shelf; a, b = /* x */ MakeCart(), Make(); b.Add() }",
+         "Shelf.Add", "Cart.Add"},
+        {"func Run() { var a *Cart; var b *Shelf; a, /* x */ b = MakeCart(), Make(); b.Add() }",
+         "Shelf.Add", "Cart.Add"},
+        {"func Run() { a, /* x */ b := Both(); b.Add() }", "Shelf.Add", "Cart.Add"},
+        {"func Run() { a, b := /* x */ Both(); b.Add() }", "Shelf.Add", "Cart.Add"},
+        {"func Run(m map[string]*Shelf) { for _, /* x */ s := range m { s.Add() } }", "Shelf.Add",
+         "Cart.Add"},
+        {"func Run(a *Shelf) { { var a, b = MakeCart(), a.Self(); b.Add() } }", "Shelf.Add",
+         "Cart.Add"},
+        {"func Run(a *Shelf, b *Cart) { { var a, b = b, a; b.Add() } }", "Shelf.Add", "Cart.Add"},
+        {"func Run(x Adder, y Adder) { x, y = Make(), MakeCart(); x, y = y, x; y.Add() }",
+         "Shelf.Add", "Cart.Add"},
+        {"func Two() (c, d *Cart, s *Shelf) { panic(1) }\n\nfunc Run() { _, b, _ := Two(); b.Add() "
+         "}",
+         "Cart.Add", "Shelf.Add"},
+        {"func Two() (c, d *Cart, s *Shelf) { panic(1) }\n\nfunc Run() { _, _, c := Two(); c.Add() "
+         "}",
+         "Shelf.Add", "Cart.Add"},
+        {"func Two() (*Cart, /* x */ *Shelf) { panic(1) }\n\nfunc Run() { _, b := Two(); b.Add() }",
+         "Shelf.Add", "Cart.Add"},
+        {"func Two() (/* x */ *Cart, *Shelf) { panic(1) }\n\nfunc Run() { a, _ := Two(); a.Add() }",
+         "Cart.Add", "Shelf.Add"},
+        {"func Two() (\n\t*Cart, // x\n\t*Shelf,\n) { panic(1) }\n\nfunc Run() { _, b := Two(); "
+         "b.Add() }",
+         "Shelf.Add", "Cart.Add"},
+        {"func Two() (c, d *Cart, s *Shelf) { panic(1) }\n\nvar _, b, _ = Two()\n\nfunc Run() { "
+         "b.Add() }",
+         "Cart.Add", "Shelf.Add"},
+        {"func Run() { f := func() (c, d *Cart, s *Shelf) { panic(1) }; _, b, _ := f(); b.Add() }",
+         "Cart.Add", "Shelf.Add"},
+        {"func Run() { f := func() (*Cart, /* x */ *Shelf) { panic(1) }; _, b := f(); b.Add() }",
+         "Shelf.Add", "Cart.Add"},
+        {"func Ap[T any](f func() (a, b *Shelf, c T)) T { panic(1) }\n\n"
+         "func Run() { b := Ap(func() (*Shelf, *Shelf, *Cart) { panic(1) }); b.Add() }",
+         "Cart.Add", "Shelf.Add"},
+        {"func Ap[T any](f func() (*Shelf, /* x */ T)) T { panic(1) }\n\n"
+         "func Run() { b := Ap(func() (*Shelf, *Cart) { panic(1) }); b.Add() }",
+         "Cart.Add", "Shelf.Add"},
+        {"func Two[T any](v T) (c, d T, s *Shelf) { panic(1) }\n\nfunc Run() { _, b, _ := "
+         "Two(MakeCart()); b.Add() }",
+         "Cart.Add", "Shelf.Add"},
+        {"func Two[T any](v T) (*Shelf, /* x */ T) { panic(1) }\n\nfunc Run() { _, b := "
+         "Two(MakeCart()); b.Add() }",
+         "Cart.Add", "Shelf.Add"},
+        {"func Two() (c, d *, s *Shelf) { panic(1) }\n\nfunc Run() { _, b, _ := Two(); b.Add() }",
+         NULL, "Shelf.Add"},
+        {"func Run() { f := func() (c, d *, s *Shelf) { panic(1) }; _, b, _ := f(); b.Add() }",
+         NULL, "Shelf.Add"},
+        {"var v, ok = map[int]*Shelf{}[1]\n\nfunc Run() { v.Add() }", "Shelf.Add", "Cart.Add"},
+        {"func Run() { var a, b = MakeCart(), Make(); b.Add() }", "Shelf.Add", "Cart.Add"},
+        {"var (\n\ta, b *Shelf\n)\n\nfunc Run() { b.Add() }", "Shelf.Add", "Cart.Add"},
+        {"var (\n\tx = 1\n\ty = \"b\"\n)\n\nfunc Run() { s := Make(); s.Add() }", "Shelf.Add",
+         "Cart.Add"},
+        {"var s = MakeCart()\n\nfunc Run() { var (\n\ts = Make()\n); s.Add() }", "Shelf.Add",
+         "Cart.Add"},
+        {"var (\n\ts = MakeCart()\n)\n\nfunc Run() { s := Make(); s.Add() }", "Shelf.Add",
+         "Cart.Add"},
+        {"var (\n\ts = MakeCart()\n)\n\nfunc Other() { var (\n\ts = Make()\n); _ = s }\n\n"
+         "func Run() { s.Add() }",
+         "Cart.Add", "Shelf.Add"},
+        {"const (\n\tx = 1\n\ts Cart = 2\n)\n\nfunc Run() { s.Add() }", "Cart.Add", "Shelf.Add"},
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        char source[1024];
+        snprintf(source, sizeof(source),
+                 "package main\n\n"
+                 "type Shelf struct{}\n\nfunc (s *Shelf) Add() {}\n\n"
+                 "func (s *Shelf) Self() *Shelf { return s }\n\n"
+                 "type Adder interface{ Add() }\n\n"
+                 "type Cart int\n\nfunc (c Cart) Add() {}\n\n"
+                 "func (c Cart) Self() Cart { return c }\n\n"
+                 "func Make() *Shelf { return nil }\n\nfunc MakeCart() *Cart { return nil }\n\n"
+                 "func Both() (*Cart, *Shelf) { return nil, nil }\n\n%s\n",
+                 cases[i].code);
+        CBMFileResult *r = extract_go(source);
+        ASSERT_NOT_NULL(r);
+        int right = cases[i].right ? count_resolved(r, "Run", cases[i].right) : 1;
+        int wrong = count_resolved(r, "Run", cases[i].wrong);
+        if (right != 1 || wrong != 0) {
+            printf("  %s: right %d, wrong %d\n", cases[i].code, right, wrong);
+        }
+        ASSERT_EQ(right, 1);
+        ASSERT_EQ(wrong, 0);
+        cbm_free_result(r);
+    }
+    PASS();
+}
+
+/* A function literal in a package variable has types like one in a function. Its
+ * calls belong to the package. */
+TEST(golsp_package_level_literals) {
+    static const char *const values[] = {
+        "var F = func(s *Shelf) { s.Add(\"a\") }",
+        "var F func(*Shelf) = func(s *Shelf) { s.Add(\"a\") }",
+        "var F = struct{ Run func(*Shelf) }{Run: func(s *Shelf) { s.Add(\"a\") }}",
+        "var F = map[string]func(*Shelf){\"a\": func(s *Shelf) { s.Add(\"a\") }}",
+        "var F = Each(func(s *Shelf) { s.Add(\"a\") })",
+        "var F = func() { s := Make(); s.Add(\"a\") }",
+        "var (\n\tG = 1\n\tF = func() { late.Add(\"a\") }\n)\n\nvar late = Make()",
+        "var s *Cart\n\nvar F = func(s *Shelf) { s.Add(\"a\") }",
+        "var (\n\tF = func() { late.Add(\"a\") }\n\tlate = Make()\n)",
+        "var (\n\tG = 1\n\tshelf = Make()\n)\n\nfunc Run() { shelf.Add(\"a\") }",
+        "var first = late\n\nvar late = Make()\n\nfunc Run() { first.Add(\"a\") }",
+    };
+    for (size_t i = 0; i < sizeof(values) / sizeof(values[0]); i++) {
+        char source[1024];
+        snprintf(source, sizeof(source),
+                 "package main\n\n"
+                 "type Shelf struct{}\n\nfunc (s *Shelf) Add(n string) {}\n\n"
+                 "type Cart struct{}\n\nfunc (c *Cart) Add(n string) {}\n\n"
+                 "func Each(f func(*Shelf)) int { return 0 }\n\n"
+                 "func Make() *Shelf { return nil }\n\n%s\n",
+                 values[i]);
+        CBMFileResult *r = extract_go(source);
+        ASSERT_NOT_NULL(r);
+        int right = count_resolved(r, "", "Shelf.Add");
+        if (right != 1) {
+            printf("  %s: Shelf.Add %d\n", values[i], right);
+        }
+        ASSERT_EQ(right, 1);
+        ASSERT_EQ(count_resolved(r, "", "Cart.Add"), 0);
+        cbm_free_result(r);
+    }
+    PASS();
+}
+
 /* A parameter of a function literal has its type wherever the literal stands. */
 TEST(golsp_function_literal_parameters) {
     CBMFileResult *r = extract_go(
@@ -2488,6 +2635,8 @@ SUITE(go_lsp) {
     /* Closures */
     RUN_TEST(golsp_closure);
     RUN_TEST(golsp_type_switch_parts);
+    RUN_TEST(golsp_package_variable_types);
+    RUN_TEST(golsp_package_level_literals);
     RUN_TEST(golsp_function_literal_parameters);
 
     /* Composite literals */
