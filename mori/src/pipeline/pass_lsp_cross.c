@@ -1732,7 +1732,11 @@ int cbm_pxc_build_import_map_ex(const cbm_gbuf_t *gbuf, const char *project_name
         free(vals);
         return 0;
     }
+    bool has_nameless = false;
+    for (int i = 0; result && i < result->imports.count && !has_nameless; i++)
+        has_nameless = cbm_import_is_nameless(&result->imports.items[i]);
     int count = 0;
+    bool named = false;
     for (int i = 0; i < edge_count; i++) {
         const cbm_gbuf_edge_t *e = edges[i];
         const cbm_gbuf_node_t *target = cbm_gbuf_find_by_id(gbuf, e->target_id);
@@ -1743,7 +1747,7 @@ int cbm_pxc_build_import_map_ex(const cbm_gbuf_t *gbuf, const char *project_name
             continue;
         start += strlen("\"local_name\":\"");
         const char *end = strchr(start, '"');
-        if (!end || end <= start)
+        if (!end || (end == start && !has_nameless))
             continue;
         size_t n = (size_t)(end - start);
         char *local = (char *)malloc(n + 1);
@@ -1766,6 +1770,11 @@ int cbm_pxc_build_import_map_ex(const cbm_gbuf_t *gbuf, const char *project_name
         keys[count] = local;
         vals[count] = value;
         count++;
+        named = named || n > 0;
+    }
+    if (count > 0 && !named) {
+        cbm_pxc_free_import_map(keys, vals, count);
+        return 0;
     }
 
     /* IMPORTS edges are best-effort graph relationships. The cross-LSP still

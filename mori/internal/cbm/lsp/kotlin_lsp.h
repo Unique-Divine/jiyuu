@@ -111,6 +111,10 @@ typedef struct KotlinLSPContext {
     const CBMType *super_type;
     /* The lambdas around whose object is known, innermost first (kotlin_trailing_lambda.rs). */
     const void *known_blocks;
+    /* A call whose type is known while the next one of its chain is typed, or NULL. */
+    const void *typed_call;
+    /* True in the arguments and lambda of a call that another call of its chain follows. */
+    bool in_callee;
 
     /* `it` lambda parameter type, when inside a single-arg lambda.
      * Saved/restored across nested lambdas. */
