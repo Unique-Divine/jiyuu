@@ -451,10 +451,6 @@ fn symbol_fallback<'a>(
     let py_external =
         lang == Language::Python && !super::python::module_in_project(res, path);
     for (index, name) in names.into_iter().enumerate() {
-        // `{ resolve } from "node:path"` is no symbol `path` of the project.
-        if imp.member().is_some_and(|member| member != name) {
-            continue;
-        }
         let mut best: Option<&Node> = None;
         for node in nodes(res.graph.name(name)) {
             if (php && !node.php())
