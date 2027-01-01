@@ -2585,8 +2585,34 @@ bool cbm_pipeline_test_emptied_folders_c(void *data, const cbm_folder_ops_t *ops
 
 /* src/pipeline/repair_refusals.rs says why a repair cannot take a change, or
  * NULL. The first `changed` of `count` paths are changed or new files, and the
- * others are deleted. `ask` answers its questions about the project on disk.
- * The numbers match `Ask` there. */
+ * others are deleted. */
+/* Writes the resolver folder of a gqlgen config, with its last slash. */
+typedef bool (*cbm_refusal_package_fn)(const char *repo_path, const char *config, char *folder,
+                                       size_t size);
+/* `known` holds the stored paths and then those of the files on disk. */
+const char *cbm_rust_refuse_graphql(cbm_store_t *store, const char *project, const char *repo_path,
+                                    cbm_refusal_package_fn package, const char *const *paths,
+                                    int count, const char *const *known, int stored_count,
+                                    int file_count);
+const char *cbm_rust_refuse_kubernetes(cbm_store_t *store, const char *project,
+                                       const char *repo_path, const char *const *paths, int changed,
+                                       int count);
+const char *cbm_rust_refuse_terraform(const char *const *paths, int count);
+const char *cbm_rust_refuse_ansible(cbm_store_t *store, const char *project, const char *repo_path,
+                                    const char *const *paths, int changed, int count);
+/* The module name that the parsers give a file. The caller frees it. */
+char *cbm_pipeline_parsed_module(const char *project, const char *rel_path);
+/* The first `deleted` paths of `touched` are gone, the others new. */
+const char *cbm_rust_refuse_stem_marks(const char *project, const void *data,
+                                       const char *(*file)(const void *data, int index,
+                                                           bool *folder_is_module),
+                                       int file_count, const char *const *touched, int deleted,
+                                       int count);
+const char *cbm_rust_refuse_ansible_dependent(cbm_store_t *store, const char *project,
+                                              const char *const *paths, int count);
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+/* The questions that these rules ask about the project on disk, as `Ask` there
+ * numbers them, and their answers in Rust and in C. */
 enum {
     CBM_REFUSAL_EXISTS,
     CBM_REFUSAL_WERF_CHART,
@@ -2601,32 +2627,20 @@ enum {
     CBM_REFUSAL_SCHEMA,
     CBM_REFUSAL_METHOD,
     CBM_REFUSAL_RESOLVER_METHOD,
+    CBM_REFUSAL_QUESTIONS,
 };
-typedef bool (*cbm_refusal_ask_fn)(void *data, int what, const char *text);
-/* Writes the resolver folder of a gqlgen config, with its last slash. */
-typedef bool (*cbm_refusal_package_fn)(void *data, const char *config, char *folder, size_t size);
-/* `known` holds the stored paths and then those of the files on disk. */
-const char *cbm_rust_refuse_graphql(cbm_store_t *store, const char *project, void *data,
-                                    cbm_refusal_ask_fn ask, cbm_refusal_package_fn package,
-                                    const char *const *paths, int count, const char *const *known,
-                                    int stored_count, int file_count);
-const char *cbm_rust_refuse_kubernetes(cbm_store_t *store, const char *project, void *data,
-                                       cbm_refusal_ask_fn ask, const char *const *paths,
-                                       int changed, int count);
-const char *cbm_rust_refuse_terraform(const char *const *paths, int count);
-const char *cbm_rust_refuse_ansible(cbm_store_t *store, const char *project, void *data,
-                                    cbm_refusal_ask_fn ask, const char *const *paths, int changed,
-                                    int count);
-/* The module name that the parsers give a file. The caller frees it. */
-char *cbm_pipeline_parsed_module(const char *project, const char *rel_path);
-/* The first `deleted` paths of `touched` are gone, the others new. */
-const char *cbm_rust_refuse_stem_marks(const char *project, const void *data,
-                                       const char *(*file)(const void *data, int index,
-                                                           bool *folder_is_module),
-                                       int file_count, const char *const *touched, int deleted,
-                                       int count);
-const char *cbm_rust_refuse_ansible_dependent(cbm_store_t *store, const char *project,
-                                              const char *const *paths, int count);
+bool cbm_rust_refusal_ask(const char *repo_path, int what, const char *text);
+bool cbm_pipeline_test_refusal_ask(const char *repo_path, int what, const char *text);
+/* The C code that file_kinds.rs and project_disk.rs replace. */
+bool cbm_helm_values_name_in_c(const char *base);
+bool cbm_is_kustomize_file_in_c(const char *name);
+bool cbm_is_k8s_manifest_in_c(const char *name, const char *content);
+bool cbm_build_path_in_c(const char *rel);
+bool cbm_gqlgen_is_config_path_in_c(const char *rel_path);
+bool cbm_graphql_text_defines_schema_in_c(const char *text, size_t len);
+bool cbm_go_text_has_method_in_c(const char *text, size_t len, const char *receiver_suffix);
+bool cbm_werf_helm_dir_in_c(const char *repo_path, const char *dir);
+#endif
 /* Matches Language in path_names.rs. */
 typedef enum {
     CBM_PATH_LANGUAGE_UNKNOWN = 0,

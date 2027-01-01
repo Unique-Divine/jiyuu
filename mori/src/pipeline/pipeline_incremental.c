@@ -3143,6 +3143,7 @@ bool cbm_pipeline_test_closure_variants(const cbm_closure_variant_test_input_t *
 }
 #endif
 
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
 /* Whether the directory of `rel` (whose basename is at `base`) holds a
  * compose file: compose interpolates that directory's .env into it, so the
  * .env changes what its services build and run (pass_ci.c). */
@@ -3159,14 +3160,13 @@ static bool closure_dir_has_compose(const char *repo_path, const char *rel, cons
     bool found = false;
     cbm_dirent_t *e;
     while (!found && (e = cbm_readdir(d)) != NULL) {
-        found = !e->is_dir && cbm_build_path(e->name) &&
+        found = !e->is_dir && cbm_build_path_in_c(e->name) &&
                 strncmp(e->name, "skaffold", strlen("skaffold")) != 0;
     }
     cbm_closedir(d);
     return found;
 }
 
-#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
 /* The nearest directory at or above `rel`'s that holds a Chart.yaml, or is a
  * werf `.helm` chart, into out ("" for the repository root); false when none
  * is. */
@@ -4043,18 +4043,18 @@ static const char *closure_plan_check_doc_scope(closure_plan_run_t *run) {
     return NULL;
 }
 
-/* Answers the questions of repair_refusals.rs about the project on disk. */
-static bool refusal_ask(void *data, int what, const char *text) {
-    const char *repo_path = data;
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+/* The C code that project_disk.rs replaces, for comparison. */
+bool cbm_pipeline_test_refusal_ask(const char *repo_path, int what, const char *text) {
     const char *slash = strrchr(text, '/');
     const char *base = slash ? slash + SKIP_ONE : text;
     switch (what) {
     case CBM_REFUSAL_WERF_CHART:
-        return cbm_werf_helm_dir(repo_path, text);
+        return cbm_werf_helm_dir_in_c(repo_path, text);
     case CBM_REFUSAL_HELM_VALUES:
-        return cbm_helm_values_name(text);
+        return cbm_helm_values_name_in_c(text);
     case CBM_REFUSAL_KUSTOMIZATION:
-        return cbm_is_kustomize_file(text);
+        return cbm_is_kustomize_file_in_c(text);
     case CBM_REFUSAL_COMPOSE_BESIDE:
         return closure_dir_has_compose(repo_path, text, base);
     case CBM_REFUSAL_GRAPHQL_FILE:
@@ -4062,15 +4062,15 @@ static bool refusal_ask(void *data, int what, const char *text) {
     case CBM_REFUSAL_GO_FILE:
         return cbm_language_for_filename(text) == CBM_LANG_GO;
     case CBM_REFUSAL_GQLGEN_CONFIG:
-        return cbm_gqlgen_is_config_path(text);
+        return cbm_gqlgen_is_config_path_in_c(text);
     case CBM_REFUSAL_SCHEMA:
     case CBM_REFUSAL_METHOD:
     case CBM_REFUSAL_RESOLVER_METHOD: {
         size_t len = 0;
         char *all = closure_gql_read(repo_path, text, &len);
         bool found = all && (what == CBM_REFUSAL_SCHEMA
-                                 ? cbm_graphql_text_defines_schema(all, len)
-                                 : cbm_go_text_has_method(
+                                 ? cbm_graphql_text_defines_schema_in_c(all, len)
+                                 : cbm_go_text_has_method_in_c(
                                        all, len, what == CBM_REFUSAL_METHOD ? NULL : "Resolver"));
         free(all);
         return found;
@@ -4096,7 +4096,7 @@ static bool refusal_ask(void *data, int what, const char *text) {
         char head[K8S_PEEK + SKIP_ONE];
         head[fread(head, SKIP_ONE, K8S_PEEK, f)] = '\0';
         (void)fclose(f);
-        return cbm_is_k8s_manifest(base, head);
+        return cbm_is_k8s_manifest_in_c(base, head);
     }
     (void)fseek(f, 0, SEEK_END);
     long size = ftell(f);
@@ -4113,11 +4113,12 @@ static bool refusal_ask(void *data, int what, const char *text) {
     cbm_free(CBM_MEM_CLASS_OTHER, all);
     return list;
 }
+#endif
 
 /* The resolver folder of a gqlgen config, for repair_refusals.rs. */
-static bool refusal_package(void *data, const char *config, char *folder, size_t size) {
+static bool refusal_package(const char *repo_path, const char *config, char *folder, size_t size) {
     cbm_gqlgen_config_t cfg;
-    if (cbm_gqlgen_config_load(data, config, &cfg) != 0) {
+    if (cbm_gqlgen_config_load(repo_path, config, &cfg) != 0) {
         return false;
     }
     bool found = cfg.resolver_pkg && strlen(cfg.resolver_pkg) < size;
@@ -4142,9 +4143,8 @@ static const char *refuse_graphql(cbm_store_t *store, const char *project, const
     for (int i = 0; i < file_count; i++) {
         known[stored_count + i] = files[i].rel_path;
     }
-    const char *reason =
-        cbm_rust_refuse_graphql(store, project, (void *)repo_path, refusal_ask, refusal_package,
-                                paths, count, known, stored_count, file_count);
+    const char *reason = cbm_rust_refuse_graphql(store, project, repo_path, refusal_package, paths,
+                                                 count, known, stored_count, file_count);
     free(known);
     return reason;
 }
@@ -4160,8 +4160,7 @@ const char *cbm_pipeline_test_refuse(bool rust, cbm_test_refusal_t rule, cbm_sto
     int count = changed + deleted;
     switch (rule) {
     case CBM_TEST_REFUSE_KUBERNETES:
-        return rust ? cbm_rust_refuse_kubernetes(store, project, (void *)repo_path, refusal_ask,
-                                                 list, changed, count)
+        return rust ? cbm_rust_refuse_kubernetes(store, project, repo_path, list, changed, count)
                     : closure_k8s_decline(store, project, repo_path, paths, changed, deleted);
     case CBM_TEST_REFUSE_GRAPHQL:
         return rust ? refuse_graphql(store, project, repo_path, list, count, stored, stored_count,
@@ -4185,8 +4184,7 @@ const char *cbm_pipeline_test_refuse(bool rust, cbm_test_refusal_t rule, cbm_sto
         return rust ? cbm_rust_refuse_terraform(list, count)
                     : closure_terraform_decline(paths, count);
     case CBM_TEST_REFUSE_ANSIBLE:
-        return rust ? cbm_rust_refuse_ansible(store, project, (void *)repo_path, refusal_ask, list,
-                                              changed, count)
+        return rust ? cbm_rust_refuse_ansible(store, project, repo_path, list, changed, count)
                     : closure_ansible_decline(store, project, repo_path, paths, changed, deleted);
     default:
         return rust ? cbm_rust_refuse_ansible_dependent(store, project, list, count)
@@ -4220,7 +4218,7 @@ static const char *closure_graphql_decline_plan(cbm_store_t *store, const char *
 
 static const char *closure_plan_check_k8s(closure_plan_run_t *run) {
     return cbm_rust_refuse_kubernetes(
-        run->store, run->project, (void *)cbm_pipeline_repo_path(run->pipeline), refusal_ask,
+        run->store, run->project, cbm_pipeline_repo_path(run->pipeline),
         (const char *const *)run->changed_paths, run->n_changed, run->n_changed + run->n_deleted);
 }
 
@@ -4236,9 +4234,9 @@ static const char *closure_plan_check_graphql(closure_plan_run_t *run) {
 }
 
 static const char *closure_plan_check_ansible(closure_plan_run_t *run) {
-    return cbm_rust_refuse_ansible(
-        run->store, run->project, (void *)cbm_pipeline_repo_path(run->pipeline), refusal_ask,
-        (const char *const *)run->changed_paths, run->n_changed, run->n_changed + run->n_deleted);
+    return cbm_rust_refuse_ansible(run->store, run->project, cbm_pipeline_repo_path(run->pipeline),
+                                   (const char *const *)run->changed_paths, run->n_changed,
+                                   run->n_changed + run->n_deleted);
 }
 
 static const char *closure_plan_check_stem_marks(closure_plan_run_t *run) {
@@ -5627,9 +5625,9 @@ const char *cbm_pipeline_test_edge_writers(bool rust, cbm_store_t *store, const 
 
 static const char *closure_plan_check_infra_dependents(closure_plan_run_t *run) {
     /* These get their edges from a pass over all files of their kind. */
-    if (cbm_rust_refuse_kubernetes(
-            run->store, run->project, (void *)cbm_pipeline_repo_path(run->pipeline), refusal_ask,
-            (const char *const *)run->dependents, run->dependent_count, run->dependent_count)) {
+    if (cbm_rust_refuse_kubernetes(run->store, run->project, cbm_pipeline_repo_path(run->pipeline),
+                                   (const char *const *)run->dependents, run->dependent_count,
+                                   run->dependent_count)) {
         return "k8s_dependent";
     }
     if (cbm_rust_refuse_terraform((const char *const *)run->dependents, run->dependent_count)) {

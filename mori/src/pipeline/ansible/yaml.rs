@@ -283,7 +283,7 @@ fn unescape(text: &[u8], double: bool) -> Vec<u8> {
     decoded
 }
 
-pub(super) fn starts_sequence(source: &[u8]) -> bool {
+pub(crate) fn starts_sequence(source: &[u8]) -> bool {
     let source = source.split(|&byte| byte == 0).next().unwrap_or_default();
     for line in source.split(|&byte| byte == b'\n') {
         let first = &line[line

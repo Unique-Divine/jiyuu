@@ -373,17 +373,15 @@ pub(crate) use ffi::module_name;
 
 #[cfg(feature = "native-engine-abi")]
 mod ffi {
-    use super::Ask;
     use crate::delta_rows_ffi::{Store, bytes, connection, list};
+    use crate::project_disk::ProjectDisk;
     use std::ffi::{CStr, CString, c_char, c_int, c_void};
     use std::ptr::null;
-
-    type AskC = unsafe extern "C" fn(*mut c_void, Ask, *const c_char) -> bool;
 
     /// Writes the resolver folder of a gqlgen config into the buffer. False if
     /// it has none.
     type PackageC = unsafe extern "C" fn(
-        *mut c_void,
+        *const c_char,
         *const c_char,
         *mut c_char,
         usize,
@@ -393,33 +391,23 @@ mod ffi {
         found.map_or(null(), CStr::as_ptr)
     }
 
-    /// # Safety
-    /// `ask` accepts `data` and any terminated text.
-    unsafe fn disk(data: *mut c_void, ask: AskC) -> impl Fn(Ask, &[u8]) -> bool {
-        move |what, path| {
-            let path = CString::new(path).expect("the text comes from C");
-            // SAFETY: the caller upholds it.
-            unsafe { ask(data, what, path.as_ptr()) }
-        }
-    }
-
     #[unsafe(no_mangle)]
     unsafe extern "C" fn cbm_rust_refuse_kubernetes(
         store: Store,
         project: *const c_char,
-        data: *mut c_void,
-        ask: AskC,
+        repo: *const c_char,
         paths: *const *const c_char,
         changed: c_int,
         count: c_int,
     ) -> *const c_char {
-        // SAFETY: C lends the store, the texts and the callback for this call.
+        // SAFETY: C lends the store and the texts for this call.
         unsafe {
             let db = connection(store);
+            let disk = ProjectDisk::new(bytes(repo));
             reason(super::kubernetes(
                 db.as_ref(),
                 bytes(project),
-                &disk(data, ask),
+                &|what, text| disk.ask(what, text),
                 &list(paths, count.max(0) as usize),
                 changed.max(0) as usize,
             ))
@@ -441,8 +429,7 @@ mod ffi {
     unsafe extern "C" fn cbm_rust_refuse_graphql(
         store: Store,
         project: *const c_char,
-        data: *mut c_void,
-        ask: AskC,
+        repo: *const c_char,
         package: PackageC,
         paths: *const *const c_char,
         count: c_int,
@@ -456,13 +443,14 @@ mod ffi {
         // call. The stored paths come before those of the files.
         unsafe {
             let db = connection(store);
+            let disk = ProjectDisk::new(bytes(repo));
             let known = list(known, stored + files);
             let (stored, files) = known.split_at(stored);
             let package = |config: &[u8]| {
                 let config = CString::new(config).expect("a text from C");
                 let mut folder = [0u8; 4096];
                 let to = folder.as_mut_ptr().cast();
-                package(data, config.as_ptr(), to, folder.len()).then(|| {
+                package(repo, config.as_ptr(), to, folder.len()).then(|| {
                     let end = folder.iter().position(|&byte| byte == 0);
                     folder[..end.unwrap_or(folder.len())].to_vec()
                 })
@@ -470,7 +458,7 @@ mod ffi {
             reason(super::graphql(
                 db.as_ref(),
                 bytes(project),
-                &disk(data, ask),
+                &|what, text| disk.ask(what, text),
                 &package,
                 &list(paths, count.max(0) as usize),
                 stored,
@@ -483,8 +471,7 @@ mod ffi {
     unsafe extern "C" fn cbm_rust_refuse_ansible(
         store: Store,
         project: *const c_char,
-        data: *mut c_void,
-        ask: AskC,
+        repo: *const c_char,
         paths: *const *const c_char,
         changed: c_int,
         count: c_int,
@@ -492,10 +479,11 @@ mod ffi {
         // SAFETY: As for Kubernetes.
         unsafe {
             let db = connection(store);
+            let disk = ProjectDisk::new(bytes(repo));
             reason(super::ansible(
                 db.as_ref(),
                 bytes(project),
-                &disk(data, ask),
+                &|what, text| disk.ask(what, text),
                 &list(paths, count.max(0) as usize),
                 changed.max(0) as usize,
             ))

@@ -2252,7 +2252,9 @@ static bool is_werf_file(const char *base) {
     return strcmp(base, "werf.yaml") == 0 || strcmp(base, "werf.yml") == 0;
 }
 
-bool cbm_werf_helm_dir(const char *repo_path, const char *dir) {
+#if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
+/* The C code that project_disk.rs replaces, for comparison. */
+bool cbm_werf_helm_dir_in_c(const char *repo_path, const char *dir) {
     const char *base = k8s_basename(dir);
     if (!repo_path || strcmp(base, ".helm") != 0) {
         return false;
@@ -2279,6 +2281,7 @@ bool cbm_werf_helm_dir(const char *repo_path, const char *dir) {
     }
     return false;
 }
+#endif
 
 /* The literal top-level `project:` of a werf.yaml's first document into out,
  * "" when there is none or it is templated. */
@@ -3181,7 +3184,6 @@ static int64_t k8s_external_chart(k8s_dep_link_t *l, const char *name, const cha
 
 #if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
 /* The C code that file_kinds.rs replaces, for comparison. */
-bool cbm_helm_values_name_in_c(const char *base);
 bool cbm_helm_values_name_in_c(const char *base) {
     size_t vl = K8S_SLEN("values");
     if (!base || strncmp(base, "values", vl) != 0) {

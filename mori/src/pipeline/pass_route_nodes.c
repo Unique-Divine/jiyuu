@@ -1036,9 +1036,6 @@ enum {
 
 #if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
 /* The C code that file_kinds.rs replaces, for comparison. */
-bool cbm_gqlgen_is_config_path_in_c(const char *rel_path);
-bool cbm_graphql_text_defines_schema_in_c(const char *text, size_t len);
-bool cbm_go_text_has_method_in_c(const char *text, size_t len, const char *receiver_suffix);
 static const char *const gqlgen_config_names[] = {
     "gqlgen.yml",
     "gqlgen.yaml",

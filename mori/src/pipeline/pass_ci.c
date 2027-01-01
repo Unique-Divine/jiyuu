@@ -1173,7 +1173,6 @@ static void ci_compose(const ci_t *c, TSNode root, const char *dir, const ci_env
 
 #if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
 /* The C code that file_kinds.rs replaces, for comparison. */
-bool cbm_build_path_in_c(const char *rel);
 bool cbm_build_path_in_c(const char *rel) {
     if (!rel || !ci_yaml_ext(rel)) {
         return false;

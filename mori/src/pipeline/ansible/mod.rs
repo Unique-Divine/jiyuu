@@ -12,7 +12,8 @@ use std::ffi::{CStr, CString, OsStr, c_char, c_int, c_long, c_void};
 use std::fs::File;
 use std::io::Read;
 use std::{ptr, slice};
-use yaml::{Document, Node, Parser, SCANNER_PADDING, starts_sequence};
+pub(crate) use yaml::starts_sequence;
+use yaml::{Document, Node, Parser, SCANNER_PADDING};
 
 const PATH_SIZE: usize = 1024;
 

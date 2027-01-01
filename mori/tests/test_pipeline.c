@@ -47831,13 +47831,6 @@ static const char *own_names(char *out, size_t size, const char *text, const cha
 /* In each language with a surface, one file defines functions, one uses them and
  * one has nothing to do with them. Rust and C must take the same route and read
  * the same files again, and not the third one. */
-bool cbm_helm_values_name_in_c(const char *base);
-bool cbm_is_kustomize_file_in_c(const char *name);
-bool cbm_is_k8s_manifest_in_c(const char *name, const char *content);
-bool cbm_build_path_in_c(const char *rel);
-bool cbm_gqlgen_is_config_path_in_c(const char *rel_path);
-bool cbm_graphql_text_defines_schema_in_c(const char *text, size_t len);
-bool cbm_go_text_has_method_in_c(const char *text, size_t len, const char *receiver_suffix);
 
 /* Up to `most` of the parts, one after the other. */
 static size_t random_text(unsigned *seed, const char *const *parts, int count, int most, char *out,
@@ -47958,6 +47951,125 @@ TEST(pipeline_file_kinds_match_c) {
     ASSERT_EQ(cbm_gqlgen_is_config_path(NULL), cbm_gqlgen_is_config_path_in_c(NULL));
     ASSERT_EQ(cbm_graphql_text_defines_schema(NULL, 3), false);
     ASSERT_EQ(cbm_go_text_has_method(NULL, 3, NULL), false);
+    PASS();
+}
+
+/* Every question about every path, with the C code that project_disk.rs
+ * replaces beside it. */
+TEST(pipeline_refusal_questions_match_c) {
+    static const struct {
+        const char *path;
+        const char *text;
+        size_t size; /* of a text with zero bytes */
+    } files[] = {
+        {"compose/.env", "A=1\n", 0},
+        {"compose/docker-compose.yml", "services: {}\n", 0},
+        {"skaffold/.env", "A=1\n", 0},
+        {"skaffold/skaffold.yaml", "a: 1\n", 0},
+        {"folder/.env", "A=1\n", 0},
+        {"folder/compose.yml/x.txt", "x\n", 0},
+        {"linked/.env", "A=1\n", 0},
+        {"werf/werf.yaml", "project: w\n", 0},
+        {"werf/.helm/templates/x.yaml", "a: 1\n", 0},
+        {"both/werf.yml", "project: w\n", 0},
+        {"both/.helm/Chart.yml", "name: b\n", 0},
+        {"alone/.helm/x.yaml", "a: 1\n", 0},
+        {"file/werf.yaml", "project: w\n", 0},
+        {"file/.helm", "x\n", 0},
+        {"values.yaml", "a: 1\n", 0},
+        {"values-prod.eu.yml", "a: 1\n", 0},
+        {"values-.yaml", "a: 1\n", 0},
+        {"Kustomization.YAML", "apiVersion: v1\n", 0},
+        {"k/kustomization.yml", "apiVersion: v1\n", 0},
+        {"manifest.yaml", "kind: Service\napiversion: v1\n", 0},
+        {"cut.yaml", "a: 1\n\0apiVersion: v1\n- b\n", 24},
+        {"list.yml", "---\n# tasks\n- name: t\n", 0},
+        {"cut-list.yml", "\0- name: t\n", 11},
+        {"map.yml", "a:\n  - 1\n", 0},
+        {"empty.yml", "", 0},
+        {"gqlgen.yml", "schema: []\n", 0},
+        {"deep/.gqlgen.yaml", "schema: []\n", 0},
+        {"type.graphql", "type A { id: ID }\n", 0},
+        {"wide.graphqls", "\xff\xfet\0y\0p\0e\0 \0A\0", 14},
+        {"query.graphql", "query type { type }\n", 0},
+        {"method.go", "package a\n\nfunc (c *cache) Get() {}\n", 0},
+        {"resolver.go", "package a\n\nfunc (r *aResolver ) Get() {}\n", 0},
+        {"wide.go",
+         "\xff\xfe"
+         "f\0u\0n\0c\0(\0c\0)\0",
+         16},
+        {"plain.go", "package a\n\nfunc Get() {}\n", 0},
+        {"caf\xc3\xa9/a b.go", "func (c C) Get() {}\n", 0},
+    };
+    static const char *const more[] = {"werf/.helm", "both/.helm", "alone/.helm",       ".helm",
+                                       "werf",       "gone/.env",  "gone.yml",          "gone.go",
+                                       "compose/",   "",           "linked/compose.yml"};
+    enum {
+        FILES = sizeof(files) / sizeof(files[0]),
+        MORE = sizeof(more) / sizeof(more[0]),
+        LARGE = 2,
+        LONG_PATH = 5000,
+    };
+    char repo[CBM_SZ_256];
+    snprintf(repo, sizeof(repo), "%s/mori-questions-XXXXXX", cbm_tmpdir());
+    ASSERT_NOT_NULL(cbm_mkdtemp(repo));
+    for (int i = 0; i < FILES; i++) {
+        ASSERT_EQ(th_write_file(TH_PATH(repo, files[i].path), files[i].text), 0);
+        if (files[i].size) {
+            FILE *f = cbm_fopen(TH_PATH(repo, files[i].path), "wb");
+            ASSERT_NOT_NULL(f);
+            ASSERT_EQ(fwrite(files[i].text, 1, files[i].size, f), files[i].size);
+            ASSERT_EQ(fclose(f), 0);
+        }
+    }
+    /* The word ends at byte 4,096 of the first file and one later in the other. */
+    static const char *const large[LARGE] = {"at.yaml", "past.yaml"};
+    for (int i = 0; i < LARGE; i++) {
+        char text[CBM_SZ_8K];
+        memset(text, 'x', sizeof(text));
+        text[sizeof(text) - 1] = '\0';
+        memcpy(text + 4096 - strlen("apiVersion:") + i, "apiVersion:", strlen("apiVersion:"));
+        ASSERT_EQ(th_write_file(TH_PATH(repo, large[i]), text), 0);
+    }
+#ifndef _WIN32
+    /* A link counts as a file, also when it leads to a folder or nowhere. */
+    ASSERT_EQ(symlink("nowhere", TH_PATH(repo, "linked/compose.yml")), 0);
+#endif
+    static char too_long[LONG_PATH];
+    memset(too_long, 'a', sizeof(too_long) - 1);
+    memcpy(too_long + sizeof(too_long) - 6, "/.env", 5);
+
+    int yes[CBM_REFUSAL_QUESTIONS] = {0}, no[CBM_REFUSAL_QUESTIONS] = {0}, different = 0;
+    for (int limited = 0; limited < 2; limited++) {
+        if (limited) {
+            cbm_setenv("CBM_MAX_FILE_BYTES", "12", 1);
+        }
+        for (int i = 0; i < FILES + MORE + LARGE + 1; i++) {
+            const char *path = i < FILES                  ? files[i].path
+                               : i < FILES + MORE         ? more[i - FILES]
+                               : i < FILES + MORE + LARGE ? large[i - FILES - MORE]
+                                                          : too_long;
+            for (int what = 0; what < CBM_REFUSAL_QUESTIONS; what++) {
+                bool c = cbm_pipeline_test_refusal_ask(repo, what, path);
+                bool rust = cbm_rust_refusal_ask(repo, what, path);
+                yes[what] += c;
+                no[what] += !c;
+                if (c != rust) {
+                    different++;
+                    printf("  question %d, %.60s, limited %d: C %d, Rust %d\n", what, path, limited,
+                           c, rust);
+                }
+            }
+        }
+    }
+    cbm_unsetenv("CBM_MAX_FILE_BYTES");
+    th_rmtree(repo);
+    for (int what = 0; what < CBM_REFUSAL_QUESTIONS; what++) {
+        printf("  question %d: %d yes, %d no\n", what, yes[what], no[what]);
+        ASSERT_GT(yes[what], 0);
+        ASSERT_GT(no[what], 0);
+    }
+    ASSERT_EQ(different, 0);
     PASS();
 }
 
@@ -50862,6 +50974,7 @@ SUITE(pipeline) {
     RUN_TEST(pipeline_go_method_values_repair);
     RUN_TEST(pipeline_definition_order_matches_c);
     RUN_TEST(pipeline_file_kinds_match_c);
+    RUN_TEST(pipeline_refusal_questions_match_c);
     RUN_TEST(pipeline_changed_definitions_match_c);
     RUN_TEST(pipeline_new_files_repair);
     RUN_TEST(pipeline_commit_keeps_override_links);

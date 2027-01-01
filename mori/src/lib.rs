@@ -1864,6 +1864,9 @@ mod path_alias;
 #[cfg(any(feature = "native-engine-abi", test))]
 #[path = "pipeline/path_names.rs"]
 mod path_names;
+#[cfg(feature = "native-engine-abi")]
+#[path = "pipeline/project_disk.rs"]
+mod project_disk;
 #[cfg(any(feature = "native-engine-abi", test))]
 #[path = "pipeline/purge_folders.rs"]
 mod purge_folders;

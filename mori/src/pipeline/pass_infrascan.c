@@ -68,8 +68,6 @@ static int count_alnum_dash(const char *s) {
 
 #if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
 /* The C code that file_kinds.rs replaces, for comparison. */
-bool cbm_is_kustomize_file_in_c(const char *name);
-bool cbm_is_k8s_manifest_in_c(const char *name, const char *content);
 static void to_lower(const char *src, char *dst, size_t dst_sz) {
     size_t i;
     size_t len = strlen(src);
