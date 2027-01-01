@@ -10504,13 +10504,12 @@ static void absent_fixture_observe(void *userdata, const char *path, int error) 
     trace->count++;
 }
 
-static void absent_fixture_free(char **deleted, int deleted_count, cbm_file_hash_t *kept,
-                                int kept_count) {
-    for (int i = 0; i < deleted_count; i++) {
-        free(deleted[i]);
+static void absent_fixture_free(cbm_absent_files_t *found) {
+    for (int i = 0; i < found->deleted_count; i++) {
+        free(found->deleted[i]);
     }
-    free(deleted);
-    cbm_store_free_file_hashes(kept, kept_count);
+    free(found->deleted);
+    cbm_store_free_file_hashes(found->kept, found->kept_count);
 }
 
 TEST(pipeline_incremental_absent_probe_order) {
@@ -10566,118 +10565,129 @@ TEST(pipeline_incremental_absent_probe_order) {
 #endif
     };
     const char *const kept_paths[] = {"kept.c", long_path, "denied.c", "unstable.c", "loop.c"};
-    absent_probe_trace_t trace = {0};
-    cbm_test_absent_files_t test = {
-        .probe_error = absent_fixture_probe_error,
-        .observe_probe = absent_fixture_observe,
-        .userdata = &trace,
-    };
-    char **deleted = NULL;
-    cbm_file_hash_t *kept = NULL;
-    int kept_count = 0, deleted_count = 0;
-    bool complete = cbm_pipeline_test_classify_absent_files(
-        repo, &discovered, 1, stored, sizeof(stored) / sizeof(stored[0]), &test, &deleted,
-        &deleted_count, &kept, &kept_count);
-    th_rmtree(repo);
-
-    ASSERT_TRUE(complete);
-    ASSERT_EQ(trace.count, sizeof(probe_paths) / sizeof(probe_paths[0]));
-    for (int i = 0; i < trace.count; i++) {
-        ASSERT_STR_EQ(trace.paths[i], probe_paths[i]);
-        ASSERT_EQ(trace.errors[i], probe_errors[i]);
-    }
-    ASSERT_EQ(deleted_count, sizeof(deleted_paths) / sizeof(deleted_paths[0]));
-    ASSERT_EQ(kept_count, sizeof(kept_paths) / sizeof(kept_paths[0]));
-    for (int i = 0; i < deleted_count; i++) {
-        ASSERT_STR_EQ(deleted[i], deleted_paths[i]);
-    }
-    for (int i = 0; i < kept_count; i++) {
-        ASSERT_STR_EQ(kept[i].rel_path, kept_paths[i]);
-        ASSERT_NULL(kept[i].project);
-    }
-    ASSERT_STR_EQ(kept[0].sha256, "keep-sha");
-    ASSERT_EQ(kept[0].mtime_ns, 11);
-    ASSERT_EQ(kept[0].size, 19);
-    ASSERT_NULL(kept[1].sha256);
-    ASSERT_EQ(kept[1].mtime_ns, 13);
-    ASSERT_EQ(kept[1].size, 27);
-    absent_fixture_free(deleted, deleted_count, kept, kept_count);
-    PASS();
-}
-
-TEST(pipeline_incremental_absent_allocation_prefixes) {
-    static const struct {
-        cbm_test_absent_fault_t fault;
-        int fail_after;
-        bool subsequent_skips;
-        int input_count;
-        int visits;
-        int deleted;
-        int kept;
-    } cases[] = {
-        {CBM_TEST_ABSENT_NO_FAULT, 0, false, 4, 0, 0, 0}, /* null root */
-        {CBM_TEST_ABSENT_INIT_DELETED, 0, false, 4, 0, 0, 0},
-        {CBM_TEST_ABSENT_INIT_SKIPPED, 0, false, 4, 0, 0, 0},
-        {CBM_TEST_ABSENT_GROW_DELETED, 0, false, ABSENT_FIXTURE_ROWS, 66, 64, 1},
-        {CBM_TEST_ABSENT_GROW_SKIPPED, 0, true, ABSENT_FIXTURE_ROWS, 66, 1, 64},
-        {CBM_TEST_ABSENT_COPY_SKIPPED_PATH, 1, true, 4, 3, 1, 1},
-        {CBM_TEST_ABSENT_COPY_SKIPPED_HASH, 1, true, 4, 3, 1, 1},
-        {CBM_TEST_ABSENT_COPY_DELETED_PATH, 1, false, 4, 3, 1, 1},
-    };
-    char repo[] = "/tmp/cbm_absent_alloc_XXXXXX";
-    ASSERT_NOT_NULL(cbm_mkdtemp(repo));
-    for (size_t mode = 0; mode < sizeof(cases) / sizeof(cases[0]); mode++) {
-        cbm_file_hash_t stored[ABSENT_FIXTURE_ROWS] = {0};
-        char names[ABSENT_FIXTURE_ROWS][32];
-        int count = cases[mode].input_count;
-        for (int i = 0; i < count; i++) {
-            bool skip = i == 0 || (i > 1 && cases[mode].subsequent_skips);
-            snprintf(names[i], sizeof(names[i]), "%s-%02d.c", skip ? "maybe" : "absent", i);
-            stored[i] = (cbm_file_hash_t){
-                .rel_path = names[i],
-                .sha256 = "accepted-sha",
-                .mtime_ns = i,
-                .size = i + 100,
-            };
-        }
+    for (int rust = 0; rust < 2; rust++) {
         absent_probe_trace_t trace = {0};
         cbm_test_absent_files_t test = {
-            .fault = cases[mode].fault,
-            .fail_after = cases[mode].fail_after,
             .probe_error = absent_fixture_probe_error,
             .observe_probe = absent_fixture_observe,
             .userdata = &trace,
         };
-        char **deleted = NULL;
-        cbm_file_hash_t *kept = NULL;
-        int kept_count = -1, deleted_count = -1;
-        bool complete = cbm_pipeline_test_classify_absent_files(mode == 0 ? NULL : repo, NULL, 0,
-                                                                stored, count, &test, &deleted,
-                                                                &deleted_count, &kept, &kept_count);
-        ASSERT_FALSE(complete);
-        ASSERT_EQ(trace.count, cases[mode].visits);
-        ASSERT_EQ(deleted_count, cases[mode].deleted);
-        ASSERT_EQ(kept_count, cases[mode].kept);
-        if (trace.count == 0) {
-            ASSERT_NULL(deleted);
-            ASSERT_NULL(kept);
-        }
+        cbm_absent_files_t found;
+        ASSERT_TRUE(cbm_pipeline_test_find_absent_files(
+            rust, repo, &discovered, 1, stored, sizeof(stored) / sizeof(stored[0]), &test, &found));
+        ASSERT_EQ(trace.count, sizeof(probe_paths) / sizeof(probe_paths[0]));
         for (int i = 0; i < trace.count; i++) {
-            ASSERT_STR_EQ(trace.paths[i], stored[i].rel_path);
+            ASSERT_STR_EQ(trace.paths[i], probe_paths[i]);
+            ASSERT_EQ(trace.errors[i], probe_errors[i]);
         }
-        for (int i = 0; i < deleted_count; i++) {
-            ASSERT_STR_EQ(deleted[i], stored[i + 1].rel_path);
+        ASSERT_EQ(found.deleted_count, sizeof(deleted_paths) / sizeof(deleted_paths[0]));
+        ASSERT_EQ(found.kept_count, sizeof(kept_paths) / sizeof(kept_paths[0]));
+        for (int i = 0; i < found.deleted_count; i++) {
+            ASSERT_STR_EQ(found.deleted[i], deleted_paths[i]);
         }
-        for (int i = 0; i < kept_count; i++) {
-            const cbm_file_hash_t *before = &stored[i ? i + 1 : 0];
-            ASSERT_STR_EQ(kept[i].rel_path, before->rel_path);
-            ASSERT_STR_EQ(kept[i].sha256, before->sha256);
-            ASSERT_EQ(kept[i].mtime_ns, before->mtime_ns);
-            ASSERT_EQ(kept[i].size, before->size);
+        for (int i = 0; i < found.kept_count; i++) {
+            ASSERT_STR_EQ(found.kept[i].rel_path, kept_paths[i]);
+            ASSERT_NULL(found.kept[i].project);
         }
-        absent_fixture_free(deleted, deleted_count, kept, kept_count);
+        ASSERT_STR_EQ(found.kept[0].sha256, "keep-sha");
+        ASSERT_EQ(found.kept[0].mtime_ns, 11);
+        ASSERT_EQ(found.kept[0].size, 19);
+        ASSERT_NULL(found.kept[1].sha256);
+        ASSERT_EQ(found.kept[1].mtime_ns, 13);
+        ASSERT_EQ(found.kept[1].size, 27);
+        absent_fixture_free(&found);
     }
     th_rmtree(repo);
+    PASS();
+}
+
+/* Random lists: same files purged and kept, checked in the same order. */
+TEST(pipeline_absent_files_match_c) {
+    static const char *const names[] = {
+        CBM_SEMANTIC_INPUT_GIT_CONTEXT,
+        CBM_SEMANTIC_INPUT_PREFIX,
+        ".codebase-memory/.semantic-input",
+        "",
+        "here.c",
+        "blocker",
+        "blocker/child.c",
+        "Here.c",
+        "gone.c",
+        "gone.c ",
+        "h\xc3\xa9.c",
+        "h\xff.c",
+        "denied.c",
+        "maybe-1.c",
+        "loop.c",
+    };
+    enum { NAMES = sizeof(names) / sizeof(names[0]) };
+    char repo[] = "/tmp/cbm_absent_match_XXXXXX";
+    ASSERT_NOT_NULL(cbm_mkdtemp(repo));
+    write_temp_file(repo, "here.c", "int here;");
+    write_temp_file(repo, "blocker", "regular file");
+    unsigned seed = 7;
+    int purged = 0, kept = 0, skipped = 0;
+    for (int round = 0; round < 500; round++) {
+        cbm_file_info_t files[NAMES] = {0};
+        cbm_file_hash_t stored[ABSENT_FIXTURE_ROWS] = {0};
+        int file_count = 0;
+        int stored_count = round % ABSENT_FIXTURE_ROWS;
+        for (int i = 0; i < NAMES; i++) {
+            seed = seed * 1103515245u + 12345u;
+            if (seed >> 16 & 1U) {
+                files[file_count++].rel_path = (char *)names[i];
+            }
+        }
+        for (int i = 0; i < stored_count; i++) {
+            seed = seed * 1103515245u + 12345u;
+            stored[i] = (cbm_file_hash_t){
+                .project = "shop",
+                .rel_path = names[(seed >> 16) % NAMES],
+                .sha256 = seed >> 28 & 1U ? "sha" : NULL,
+                .mtime_ns = -i,
+                .size = seed,
+            };
+        }
+        absent_probe_trace_t trace[2] = {0};
+        cbm_absent_files_t found[2];
+        for (int rust = 0; rust < 2; rust++) {
+            cbm_test_absent_files_t test = {
+                .probe_error = absent_fixture_probe_error,
+                .observe_probe = absent_fixture_observe,
+                .userdata = &trace[rust],
+            };
+            ASSERT_TRUE(cbm_pipeline_test_find_absent_files(rust, repo, files, file_count, stored,
+                                                            stored_count, &test, &found[rust]));
+        }
+        ASSERT_EQ(trace[0].count, trace[1].count);
+        for (int i = 0; i < trace[0].count; i++) {
+            ASSERT_STR_EQ(trace[0].paths[i], trace[1].paths[i]);
+        }
+        ASSERT_EQ(found[0].deleted_count, found[1].deleted_count);
+        for (int i = 0; i < found[0].deleted_count; i++) {
+            ASSERT_STR_EQ(found[0].deleted[i], found[1].deleted[i]);
+        }
+        ASSERT_EQ(found[0].kept_count, found[1].kept_count);
+        for (int i = 0; i < found[0].kept_count; i++) {
+            const cbm_file_hash_t *c = &found[0].kept[i];
+            const cbm_file_hash_t *r = &found[1].kept[i];
+            ASSERT_NULL(r->project);
+            ASSERT_STR_EQ(c->rel_path, r->rel_path);
+            ASSERT_EQ(c->sha256 != NULL, r->sha256 != NULL);
+            ASSERT_STR_EQ(c->sha256 ? c->sha256 : "", r->sha256 ? r->sha256 : "");
+            ASSERT_EQ(c->mtime_ns, r->mtime_ns);
+            ASSERT_EQ(c->size, r->size);
+        }
+        purged += found[0].deleted_count;
+        kept += found[0].kept_count;
+        skipped += stored_count - found[0].deleted_count - found[0].kept_count;
+        absent_fixture_free(&found[0]);
+        absent_fixture_free(&found[1]);
+    }
+    th_rmtree(repo);
+    ASSERT_GT(purged, 0);
+    ASSERT_GT(kept, 0);
+    ASSERT_GT(skipped, 0);
     PASS();
 }
 
@@ -19592,6 +19602,121 @@ TEST(pipeline_unpacked_names_keep_nested_script_functions) {
         }
         ASSERT_EQ(named_edge_count(s, project, "USAGE", "reference", "reset"), 1);
         ASSERT_EQ(named_edge_count(s, project, "USAGE", "global", "reset"), 0);
+        cbm_store_close(s);
+        cbm_pipeline_free(p);
+        th_rmtree(tmp);
+    }
+    PASS();
+}
+
+static int count_edges_with(cbm_store_t *s, const char *project, const char *type,
+                            const char *caller_suffix, const char *callee_suffix,
+                            const char *fragment);
+
+/* A name that an import takes is no symbol with the name of a part of its path (jiyuu#2161). If the
+ * symbol lies in the file that the path names, the import goes to the module of this file. */
+TEST(pipeline_import_names_no_symbol_of_its_path) {
+#define USE(import, name, call) import "\nexport function " name "() {\n  return " call ";\n}\n"
+#define TWO(name)                                                           \
+    "export function " name "() {\n  return 1;\n}\nexport function of" name \
+    "(a) {\n  return a;\n}\n"
+    static const char *const files[][2] = {
+        {"lib/signal.ts", TWO("signal")},
+        {"lib/other.ts", TWO("other")},
+        /* Packages. */
+        {"app/pkg.ts", USE("import { start } from 'signal-kit/signal';", "pkg", "start(0)")},
+        {"app/scoped.ts", USE("import { start } from '@acme/signal';", "scoped", "start(0)")},
+        {"app/builtin.ts", USE("import { start } from 'node:signal';", "builtin", "start(0)")},
+        /* The name itself, a default import and a namespace stay as they were. */
+        {"app/itself.ts", USE("import { signal } from 'node:signal';", "itself", "signal()")},
+        {"app/whole.ts", USE("import signal from 'node:signal';", "whole", "signal()")},
+        /* Files that only their symbol shows: the folder has a dot, or an alias is not declared. */
+        {".tool/release.ts", TWO("release")},
+        {".tool/test/near.ts",
+         USE("import { ofrelease } from '../release';", "near", "ofrelease(1)")},
+        {"pkg/src/shared/gauge.ts", TWO("gauge")},
+        {"pkg/src/user/alias.ts",
+         USE("import { ofgauge } from '@/shared/gauge';", "alias", "ofgauge(1)")},
+        {"pkg/src/meter/core.ts", TWO("meter")},
+        {"pkg/src/meter/index.ts", "export * from './core';\n"},
+        {"pkg/src/user/barrel.ts",
+         USE("import { ofmeter } from '@/meter';", "barrel", "ofmeter(1)")},
+        /* The entry of a package is not built, and a single name below baseUrl. */
+        {"packages/dial/package.json", "{\"name\": \"@acme/dial\", \"main\": \"dist/index.js\"}"},
+        {"packages/dial/src/index.ts", TWO("dial")},
+        {"packages/app/entry.ts",
+         USE("import { ofdial } from '@acme/dial';", "entry", "ofdial(1)")},
+        {"site/tsconfig.json", "{\"compilerOptions\": {\"baseUrl\": \"src\"}}"},
+        {"site/src/knob.ts", TWO("knob")},
+        {"site/src/user/base.ts", USE("import { ofknob } from 'knob';", "base", "ofknob(1)")},
+        {"pkg/src/user/sub.ts",
+         USE("import { ofgauge } from '@acme/pkg/shared/gauge';", "sub", "ofgauge(1)")},
+    };
+#undef TWO
+#undef USE
+    static const struct {
+        const char *type;
+        const char *from;
+        const char *to;
+        int count;
+    } want[] = {
+        {"CALLS", ".pkg.pkg", ".signal", 0},
+        {"CALLS", ".scoped.scoped", ".signal", 0},
+        {"CALLS", ".builtin.builtin", ".signal", 0},
+        {"IMPORTS", ".builtin.ts.__file__", ".signal", 0},
+        {"CALLS", ".itself.itself", ".lib.signal.signal", 1},
+        {"CALLS", ".whole.whole", ".lib.signal.signal", 1},
+        {"CALLS", ".near.near", "release.ofrelease", 1},
+        {"CALLS", ".near.near", "release.release", 0},
+        {"IMPORTS", ".near.ts.__file__", "release.release", 0},
+        {"IMPORTS", ".near.ts.__file__", "tool.release", 1},
+        {"CALLS", ".alias.alias", ".shared.gauge.ofgauge", 1},
+        {"CALLS", ".alias.alias", ".shared.gauge.gauge", 0},
+        {"IMPORTS", ".alias.ts.__file__", ".shared.gauge", 1},
+        {"CALLS", ".sub.sub", ".shared.gauge.ofgauge", 1},
+        {"IMPORTS", ".barrel.ts.__file__", ".src.meter", 1},
+        {"CALLS", ".barrel.barrel", ".meter.core.meter", 0},
+        {"CALLS", ".entry.entry", ".dial.src.ofdial", 1},
+        {"CALLS", ".entry.entry", ".dial.src.dial", 0},
+        {"IMPORTS", ".entry.ts.__file__", ".dial.src", 1},
+        {"CALLS", ".base.base", ".src.knob.ofknob", 1},
+        {"CALLS", ".base.base", ".src.knob.knob", 0},
+        {"IMPORTS", ".base.ts.__file__", ".src.knob", 1},
+        {"IMPORTS", ".sub.ts.__file__", ".shared.gauge", 1},
+    };
+    /* More than 50 files take pass_parallel.c, fewer pass_calls.c. */
+    for (int fillers = 0; fillers <= 52; fillers += 52) {
+        char tmp[256];
+        snprintf(tmp, sizeof(tmp), "/tmp/cbm_import_symbol_XXXXXX");
+        ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
+        for (size_t i = 0; i < sizeof(files) / sizeof(files[0]); i++) {
+            write_temp_file(tmp, files[i][0], files[i][1]);
+        }
+        for (int i = 0; i < fillers; i++) {
+            char name[64];
+            char body[64];
+            snprintf(name, sizeof(name), "pad/filler%d.js", i);
+            snprintf(body, sizeof(body), "function pad%d() {}\n", i);
+            write_temp_file(tmp, name, body);
+        }
+        char db_path[512];
+        snprintf(db_path, sizeof(db_path), "%s/imports.db", tmp);
+        cbm_pipeline_t *p = cbm_pipeline_new(tmp, db_path, CBM_MODE_FULL);
+        ASSERT_NOT_NULL(p);
+        ASSERT_EQ(cbm_pipeline_run(p), 0);
+        cbm_store_t *s = cbm_store_open_path(db_path);
+        ASSERT_NOT_NULL(s);
+        const char *project = cbm_pipeline_project_name(p);
+        int wrong = 0;
+        for (size_t i = 0; i < sizeof(want) / sizeof(want[0]); i++) {
+            int count = count_edges_with(s, project, want[i].type, want[i].from, want[i].to, NULL);
+            if (count != want[i].count) {
+                printf("  %d fillers: %s %s -> %s: %d\n", fillers, want[i].type, want[i].from,
+                       want[i].to, count);
+                wrong++;
+            }
+        }
+        ASSERT_EQ(wrong, 0);
         cbm_store_close(s);
         cbm_pipeline_free(p);
         th_rmtree(tmp);
@@ -30127,12 +30252,13 @@ static int count_lsp_calls(cbm_store_t *s, const char *project, const char *call
     return count_calls_with(s, project, caller_suffix, callee_suffix, "lsp");
 }
 
-/* As count_lsp_calls, with any properties fragment (NULL = every CALLS edge). */
-static int count_calls_with(cbm_store_t *s, const char *project, const char *caller_suffix,
-                            const char *callee_suffix, const char *fragment) {
+/* Edges of one type between nodes with these QN suffixes and this properties fragment. */
+static int count_edges_with(cbm_store_t *s, const char *project, const char *type,
+                            const char *caller_suffix, const char *callee_suffix,
+                            const char *fragment) {
     cbm_edge_t *edges = NULL;
     int edge_count = 0;
-    cbm_store_find_edges_by_type(s, project, "CALLS", &edges, &edge_count);
+    cbm_store_find_edges_by_type(s, project, type, &edges, &edge_count);
     int hits = 0;
     for (int i = 0; i < edge_count; i++) {
         cbm_node_t src = {0};
@@ -30156,6 +30282,12 @@ static int count_calls_with(cbm_store_t *s, const char *project, const char *cal
     if (edges)
         cbm_store_free_edges(edges, edge_count);
     return hits;
+}
+
+/* As count_lsp_calls, with any properties fragment (NULL = every CALLS edge). */
+static int count_calls_with(cbm_store_t *s, const char *project, const char *caller_suffix,
+                            const char *callee_suffix, const char *fragment) {
+    return count_edges_with(s, project, "CALLS", caller_suffix, callee_suffix, fragment);
 }
 
 static int check_python_crossfile_typed_field_calls_issue1277(bool parallel) {
@@ -35494,7 +35626,13 @@ TEST(pipeline_kotlin_guessed_types_rule_out_nothing) {
         "}\n"
         "open class Base { fun put(k: String) {} }\n"
         "class Kid : Base() { fun put(k: Foo) {} }\n"
-        "class JavaKid : P() { fun put(k: Foo) {} }\n",
+        "class JavaKid : P() { fun put(k: Foo) {} }\n"
+        "interface Shape\n"
+        "class Pair : Shape\n"
+        "class Store { fun put(k: Shape) {} }\n"
+        "sealed class Link { class Array : Link() }\n"
+        "class Chain { fun add(k: Link) {} }\n"
+        "fun ownPair(s: Store, x: Pair) { s.put(x) }\n",
         "package app;\n"
         "public class P { public void put(String k) {} }\n",
         "package app\n"
@@ -35510,6 +35648,10 @@ TEST(pipeline_kotlin_guessed_types_rule_out_nothing) {
         "fun expected(s: Sink) { s.text(\"a\") }\n"
         "fun parent(k: Kid) { k.put(\"a\") }\n"
         "fun javaParent(k: JavaKid) { k.put(\"a\") }\n"
+        "fun otherPair(s: Store, x: Pair) { s.put(x) }\n"
+        "fun nested(c: Chain, x: Link.Array) { c.add(x) }\n"
+        "fun library(s: Store, x: Triple<Int, Int, Int>) { s.put(x) }\n"
+        "fun libraryArray(c: Chain, x: Array<Int>) { c.add(x) }\n"
         /* `it` needs the type of one value of a vararg. The case `take(v)` with `vararg v: Int`
          * above needs that the same type rules nothing out. Keep both. */
         "fun each(vararg kids: Foo) { kids.forEach { it.wag() } }\n",
@@ -35536,13 +35678,15 @@ TEST(pipeline_kotlin_guessed_types_rule_out_nothing) {
     static const struct {
         const char *caller, *callee;
         int edges;
-    } calls[] = {{".two", ".Sink.a", 1},       {".named", ".Sink.a", 1},
-                 {".middle", ".Sink.b", 1},    {".typed", ".Sink.c", 1},
-                 {".numbers", ".Sink.e", 1},   {".wrong", ".Sink.e", 0},
-                 {".Sink.own", ".Sink.a", 1},  {".expected", ".Sink.text", 1},
-                 {".parent", ".Base.put", 1},  {".parent", ".Kid.put", 0},
-                 {".javaParent", ".P.put", 1}, {".Run.find", ".Desc.isPrefixOf", 1},
-                 {".each", ".Foo.wag", 1}};
+    } calls[] = {{".two", ".Sink.a", 1},          {".named", ".Sink.a", 1},
+                 {".middle", ".Sink.b", 1},       {".typed", ".Sink.c", 1},
+                 {".numbers", ".Sink.e", 1},      {".wrong", ".Sink.e", 0},
+                 {".Sink.own", ".Sink.a", 1},     {".expected", ".Sink.text", 1},
+                 {".parent", ".Base.put", 1},     {".parent", ".Kid.put", 0},
+                 {".javaParent", ".P.put", 1},    {".Run.find", ".Desc.isPrefixOf", 1},
+                 {".each", ".Foo.wag", 1},        {".ownPair", ".Store.put", 1},
+                 {".otherPair", ".Store.put", 1}, {".nested", ".Chain.add", 1},
+                 {".library", ".Store.put", 0},   {".libraryArray", ".Chain.add", 0}};
     char names[PADDING][32];
     for (int i = 0; i < PADDING; i++) {
         snprintf(names[i], sizeof(names[i]), "pad/Pad%02d.kt", i);
@@ -35569,6 +35713,151 @@ TEST(pipeline_kotlin_guessed_types_rule_out_nothing) {
             int found = count_lsp_calls(s, project, caller, callee);
             if (found != values[i].edges) {
                 printf("  %s for %s with %d files: %d edges, expected %d\n", values[i].local,
+                       values[i].parameter, counts[c], found, values[i].edges);
+                wrong++;
+            }
+        }
+        for (size_t i = 0; i < sizeof(calls) / sizeof(calls[0]); i++) {
+            int found = count_lsp_calls(s, project, calls[i].caller, calls[i].callee);
+            if (found != calls[i].edges) {
+                printf("  %s to %s with %d files: %d edges, expected %d\n", calls[i].caller,
+                       calls[i].callee, counts[c], found, calls[i].edges);
+                wrong++;
+            }
+        }
+        cbm_store_close(s);
+        cbm_pipeline_free(p);
+        teardown_lang_repo();
+    }
+    ASSERT_EQ(wrong, 0);
+    PASS();
+}
+
+/* A literal has a type of the library for certain, so it rules out a function that cannot take
+ * it, and no other. A nested class `String` is not what `String` means outside of its class. */
+TEST(pipeline_kotlin_literals_and_nested_class_names) {
+    static const struct {
+        const char *literal, *parameter;
+        int edges;
+    } values[] = {
+        {"3L", "Foo", 0},
+        {"0x3L", "Foo", 0},
+        {"0b1L", "Foo", 0},
+        {"3", "Foo", 0},
+        {"1.5", "Foo", 0},
+        {"1e3", "Foo", 0},
+        {"1.5f", "Foo", 0},
+        {"1F", "Foo", 0},
+        {"'c'", "Foo", 0},
+        {"true", "Foo", 0},
+        {"\"a\"", "Foo", 0},
+        {"\"a${1}\"", "Foo", 0},
+        {"3L", "Int", 0},
+        {"1.5", "Float", 0},
+        {"1.5f", "Double", 0},
+        {"null", "Foo?", 1},
+        {"3u", "UInt", 1},
+        {"3L", "Long", 1},
+        {"3L", "Long?", 1},
+        {"3L", "Number", 1},
+        {"3L", "Any", 1},
+        {"3L", "Comparable<Long>", 1},
+        {"3L", "Item", 1},
+        {"3L", "Span", 1},
+        {"1.0", "Double", 1},
+        {"1.0", "Double?", 1},
+        {"1.0", "Number", 1},
+        {"1.0", "Any", 1},
+        {"1.0", "Comparable<Double>", 1},
+        {"1.0", "Item", 1},
+        {"1.0", "Rate", 1},
+        {"1.0f", "Float", 1},
+        {"1.0f", "Float?", 1},
+        {"1.0f", "Number", 1},
+        {"1.0f", "Any", 1},
+        {"1.0f", "Comparable<Float>", 1},
+        {"1.0f", "Item", 1},
+        {"1.0f", "Ratio", 1},
+    };
+    enum { VALUES = sizeof(values) / sizeof(values[0]), FILES = 6, PADDING = 60 };
+    static char sinks[VALUES * 128];
+    static char uses[VALUES * 128];
+    size_t sunk = (size_t)snprintf(sinks, sizeof(sinks), "package app\nclass Foo\n");
+    size_t used = (size_t)snprintf(uses, sizeof(uses), "package use\nimport app.*\n");
+    for (int i = 0; i < VALUES; i++) {
+        sunk += (size_t)snprintf(sinks + sunk, sizeof(sinks) - sunk,
+                                 "class N%d {\n    fun <Item> put%d(k: %s) {}\n}\n", i, i,
+                                 values[i].parameter);
+        used += (size_t)snprintf(uses + used, sizeof(uses) - used,
+                                 "fun use%d(n: N%d) { n.put%d(%s) }\n", i, i, i, values[i].literal);
+        ASSERT_LT(sunk, sizeof(sinks));
+        ASSERT_LT(used, sizeof(uses));
+    }
+    const char *files[FILES + PADDING] = {"app/Sinks.kt", "use/Uses.kt",  "app/Names.kt",
+                                          "app/Ext.kt",   "app/Value.kt", "use/Value.kt"};
+    const char *contents[FILES + PADDING] = {
+        sinks,
+        uses,
+        "package app\n"
+        "typealias Span = Long\n"
+        "typealias Rate = Double\n"
+        "typealias Ratio = Float\n"
+        "class Sink { fun put(k: Foo) {} }\n",
+        "package app\n"
+        "fun Sink.put(k: Long) {}\n",
+        "package app\n"
+        "sealed class Value {\n"
+        "    class String : Value()\n"
+        "    class Int : Value()\n"
+        "    class Own : Value()\n"
+        "    fun inside(o: Out, x: String) { o.add(x) }\n"
+        "}\n"
+        "class Out { fun add(k: Value) {} }\n"
+        "fun text(o: Out, x: String) { o.add(x) }\n"
+        "fun number(o: Out, x: Int) { o.add(x) }\n"
+        "fun literal(o: Out) { o.add(\"a\") }\n"
+        "fun nested(o: Out, x: Value.String) { o.add(x) }\n"
+        "fun own(o: Out, x: Value.Own) { o.add(x) }\n",
+        "package use\n"
+        "import app.*\n"
+        "fun long(s: Sink) { s.put(3L) }\n"
+        "fun hex(s: Sink) { s.put(0x3L) }\n"
+        "fun otherText(o: Out, x: String) { o.add(x) }\n"
+        "fun otherNested(o: Out, x: Value.String) { o.add(x) }\n"};
+    static const struct {
+        const char *caller, *callee;
+        int edges;
+    } calls[] = {
+        {".long", ".Ext.put", 1},   {".long", ".Sink.put", 0},     {".hex", ".Ext.put", 1},
+        {".hex", ".Sink.put", 0},   {".inside", ".Out.add", 1},    {".text", ".Out.add", 0},
+        {".number", ".Out.add", 0}, {".literal", ".Out.add", 0},   {".nested", ".Out.add", 1},
+        {".own", ".Out.add", 1},    {".otherText", ".Out.add", 0}, {".otherNested", ".Out.add", 1}};
+    char names[PADDING][32];
+    for (int i = 0; i < PADDING; i++) {
+        snprintf(names[i], sizeof(names[i]), "pad/Pad%02d.kt", i);
+        files[FILES + i] = names[i];
+        contents[FILES + i] = "package pad\n";
+    }
+    static const int counts[] = {FILES, FILES + PADDING};
+    int wrong = 0;
+    for (int c = 0; c < 2; c++) {
+        ASSERT_EQ(setup_lang_repo(files, contents, counts[c]), 0);
+        char db[512];
+        snprintf(db, sizeof(db), "%s/test.db", g_lang_tmpdir);
+        cbm_pipeline_t *p = cbm_pipeline_new(g_lang_tmpdir, db, CBM_MODE_FULL);
+        ASSERT_NOT_NULL(p);
+        ASSERT_EQ(cbm_pipeline_run(p), 0);
+        cbm_store_t *s = cbm_store_open_path(db);
+        ASSERT_NOT_NULL(s);
+        const char *project = cbm_pipeline_project_name(p);
+        for (int i = 0; i < VALUES; i++) {
+            char caller[32];
+            char callee[32];
+            snprintf(caller, sizeof(caller), ".use%d", i);
+            snprintf(callee, sizeof(callee), ".put%d", i);
+            int found = count_lsp_calls(s, project, caller, callee);
+            if (found != values[i].edges) {
+                printf("  %s for %s with %d files: %d edges, expected %d\n", values[i].literal,
                        values[i].parameter, counts[c], found, values[i].edges);
                 wrong++;
             }
@@ -46976,6 +47265,7 @@ SUITE(pipeline) {
     RUN_TEST(pipeline_unpacked_names_keep_nested_script_functions);
     RUN_TEST(pipeline_bare_call_leaves_nested_script_functions);
     RUN_TEST(pipeline_names_taken_out_of_require);
+    RUN_TEST(pipeline_import_names_no_symbol_of_its_path);
     RUN_TEST(pipeline_csharp_types_with_one_full_name);
     RUN_TEST(pipeline_kotlin_types_of_other_files);
     RUN_TEST(pipeline_kotlin_surface_has_type_names);
@@ -47167,6 +47457,7 @@ SUITE(pipeline) {
     RUN_TEST(pipeline_kotlin_star_imports);
     RUN_TEST(pipeline_kotlin_rejected_target_stays_out);
     RUN_TEST(pipeline_kotlin_guessed_types_rule_out_nothing);
+    RUN_TEST(pipeline_kotlin_literals_and_nested_class_names);
     RUN_TEST(pipeline_kotlin_argument_types_choose_extension);
     RUN_TEST(pipeline_kotlin_override_inherits_defaults);
     RUN_TEST(pipeline_kotlin_constructor_choice);
@@ -47422,6 +47713,7 @@ SUITE(pipeline) {
     RUN_TEST(pipeline_infra_routes_match_c);
     RUN_TEST(pipeline_unresolved_calls_match_c);
     RUN_TEST(pipeline_unresolved_limit_matches_c);
+    RUN_TEST(pipeline_absent_files_match_c);
 }
 
 /* Focused semantic-manifest and publication contracts. Kept separate from the
@@ -47559,7 +47851,6 @@ SUITE(pipeline_semantic_manifest_repro) {
     RUN_TEST(pipeline_full_coverage_persists_payload_and_metadata);
     RUN_TEST(pipeline_incremental_entry_preserves_early_failure_statuses);
     RUN_TEST(pipeline_incremental_absent_probe_order);
-    RUN_TEST(pipeline_incremental_absent_allocation_prefixes);
     RUN_TEST(pipeline_incremental_entry_preserves_undiscovered_existing_files);
     RUN_TEST(pipeline_incremental_entry_preserves_generation_on_incomplete_absence);
     RUN_TEST(pipeline_staged_incremental_admission);

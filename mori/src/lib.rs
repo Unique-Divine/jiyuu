@@ -129,6 +129,9 @@ mod git_history;
 #[path = "graph_buffer/mod.rs"]
 mod graph_buffer;
 #[cfg(any(feature = "native-engine-abi", test))]
+#[path = "pipeline/import_path.rs"]
+mod import_path;
+#[cfg(any(feature = "native-engine-abi", test))]
 #[path = "pipeline/importance.rs"]
 mod importance;
 #[cfg(feature = "native-engine-abi")]
@@ -1773,6 +1776,9 @@ mod existing_generation;
 #[cfg(any(feature = "native-engine-abi", test))]
 #[path = "pipeline/file_structure.rs"]
 mod file_structure;
+#[cfg(any(feature = "native-engine-abi", test))]
+#[path = "pipeline/frozen_destination.rs"]
+mod frozen_destination;
 #[cfg(feature = "native-engine-abi")]
 #[path = "pipeline/frozen_driver.rs"]
 mod frozen_driver;

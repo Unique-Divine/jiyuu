@@ -383,6 +383,10 @@ bool cbm_path_alias_resolve_into(const cbm_path_alias_map_t *map, const char *mo
 }
 
 /* The result stays on the C allocator: its callers release it with free(). */
+const char *cbm_path_alias_base_url(const cbm_path_alias_map_t *map) {
+    return map ? map->base_url : NULL;
+}
+
 char *cbm_path_alias_resolve(const cbm_path_alias_map_t *map, const char *module_path) {
     char buf[CBM_PATH_ALIAS_RESULT_MAX];
     return cbm_path_alias_resolve_into(map, module_path, buf, sizeof(buf)) ? strdup(buf) : NULL;
