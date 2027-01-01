@@ -20,8 +20,11 @@ pub(crate) fn is_pdf(bytes: &[u8]) -> bool {
 
 /// A picture or a program can have the extension of a source file. Some real
 /// source has single zero bytes, so a binary file must also have many other
-/// control characters. UTF-16 has zero bytes too, and is text.
+/// control characters. UTF-16 has zero bytes too, and is text. Zero bytes at the
+/// end do not count, because some editors fill up a file with them.
 fn is_binary(bytes: &[u8]) -> bool {
+    let end = bytes.iter().rposition(|&byte| byte != 0);
+    let bytes = &bytes[..end.map_or(0, |last| last + 1)];
     let head = &bytes[..bytes.len().min(8000)];
     if !head.contains(&0)
         || head.starts_with(b"\xff\xfe")
@@ -190,6 +193,13 @@ mod tests {
         let line = b"/* Created:  9-MAR-2004 14 */\0\x82\r\n";
         assert!(!is_binary(&line.repeat(50)));
         assert!(!is_binary(b"Gr\xf6\xdfe"));
+        // Zero bytes only fill up the end.
+        for (lines, zeros) in [(1, 3), (1, 400), (1, 9000), (500, 9000)] {
+            let text = b"int size(void); /* Gr\xf6\xdfe */\n".repeat(lines);
+            let file = [text, vec![0; zeros]].concat();
+            assert!(!is_binary(&file), "{lines} {zeros}");
+        }
+        assert!(is_binary(&[&png[..], &[0; 400]].concat()));
         assert!(!is_binary(b""));
     }
 
