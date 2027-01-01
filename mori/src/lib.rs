@@ -57,6 +57,9 @@ mod artifact_snapshot;
 #[path = "pipeline/closed_files.rs"]
 mod closed_files;
 #[cfg(any(feature = "native-engine-abi", test))]
+#[path = "pipeline/closure_go_methods.rs"]
+mod closure_go_methods;
+#[cfg(any(feature = "native-engine-abi", test))]
 #[path = "pipeline/closure_kotlin_types.rs"]
 mod closure_kotlin_types;
 #[cfg(any(feature = "native-engine-abi", test))]

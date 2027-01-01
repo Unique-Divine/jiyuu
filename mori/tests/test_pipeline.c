@@ -45591,6 +45591,7 @@ typedef struct {
     /* The patch steps of the last run, as in closure_patch_result. */
     char steps[32];
     bool no_candidates; /* index without document candidates */
+    bool few_similar;   /* the usual threshold for SEMANTICALLY_RELATED */
 } commit_fixture_t;
 
 static int commit_git(const commit_fixture_t *f, const char *args) {
@@ -45629,7 +45630,9 @@ static int commit_index(commit_fixture_t *f, const char *db, cbm_incremental_rou
     cbm_pipeline_incremental_test_before_final_manifest_once(f->during, f);
     cbm_pipeline_incremental_test_patch_once(commit_patch_step, f);
     /* 0.3 admits the near-duplicates, as in the semantic tests above. */
-    cbm_setenv("CBM_SEMANTIC_THRESHOLD", "0.3", 1);
+    if (!f->few_similar) {
+        cbm_setenv("CBM_SEMANTIC_THRESHOLD", "0.3", 1);
+    }
     int rc = cbm_pipeline_run(p);
     cbm_unsetenv("CBM_SEMANTIC_THRESHOLD");
     cbm_pipeline_free(p);
@@ -45717,6 +45720,7 @@ static int commit_fixture_setup(commit_fixture_t *f) {
     f->during = NULL;
     f->early = NULL;
     f->no_candidates = false;
+    f->few_similar = false;
     snprintf(f->root, sizeof(f->root), "%s", created);
     snprintf(f->repo, sizeof(f->repo), "%s/repo", f->root);
     snprintf(f->db, sizeof(f->db), "%s/updated.db", f->root);
@@ -46210,6 +46214,57 @@ TEST(pipeline_names_its_route) {
     ASSERT_STR_EQ(cbm_pipeline_route(first, &reason), "full");
     ASSERT_STR_EQ(reason, "no_existing_db");
     cbm_pipeline_free(first);
+    th_rmtree(f.root);
+    PASS();
+}
+
+/* The number of values of a method decides whether a type implements an interface. A
+ * change of it brings the edges or takes them away, also when neither file had one. */
+TEST(pipeline_go_method_values_repair) {
+    if (!git_available()) {
+        FAIL("git unavailable");
+    }
+#define GO_API(values) "package api\n\ntype Reader interface {\n\tRead(" values ") int\n}\n"
+#define GO_READ(values, result) \
+    "package disk\n\nfunc (f *File) Read(" values ") " result " {\n\tpanic(0)\n}\n"
+    static const char *const base[][2] = {
+        {"go.mod", "module example.com/shop\n\ngo 1.22\n"},
+        {"api/api.go", GO_API("a int")},
+        {"disk/file.go", "package disk\n\ntype File struct{}\n"},
+        {"disk/read.go", GO_READ("a int", "int")},
+        {"pad/pad.go", "package pad\n\nfunc Pad() int { return 1 }\n"},
+    };
+    static const struct {
+        const char *file[2];
+        int edges;
+    } steps[] = {
+        {{"disk/read.go", GO_READ("a, b int", "int")}, 0},
+        {{"disk/read.go", GO_READ("n int", "int")}, 1},
+        {{"disk/read.go", GO_READ("a int", "")}, 0},
+        {{"disk/read.go", GO_READ("a int", "int")}, 1},
+        {{"api/api.go", GO_API("a, b int")}, 0},
+        {{"api/api.go", GO_API("a /* b, c */ int")}, 1},
+    };
+#undef GO_API
+#undef GO_READ
+    commit_fixture_t f;
+    ASSERT_EQ(commit_fixture_setup(&f), 0);
+    /* An edge between the two similar methods would bring in the other file as well. */
+    f.few_similar = true;
+    ASSERT_EQ(tree_write(&f, base, 5), 0);
+    ASSERT_EQ(commit_index(&f, f.db, NULL), 0);
+    ASSERT_EQ(commit_edges_between(&f, "IMPLEMENTS", "disk/file.go", "api/api.go"), 1);
+    for (size_t i = 0; i < sizeof(steps) / sizeof(steps[0]); i++) {
+        cbm_incremental_route_t route = CBM_INCREMENTAL_ROUTE_CLOSURE_REPAIR;
+        ASSERT_EQ(tree_write(&f, &steps[i].file, 1), 0);
+        ASSERT_EQ(commit_index(&f, f.db, &route), 0);
+        ASSERT_EQ(route, CBM_INCREMENTAL_ROUTE_CLOSURE_REPAIR);
+        ASSERT_EQ(commit_edges_between(&f, "IMPLEMENTS", "disk/file.go", "api/api.go"),
+                  steps[i].edges);
+        ASSERT_EQ(commit_edges_between(&f, "OVERRIDE", "disk/read.go", "api/api.go"),
+                  steps[i].edges);
+        ASSERT_EQ(commit_graph_differences(&f), 0);
+    }
     th_rmtree(f.root);
     PASS();
 }
@@ -48815,6 +48870,7 @@ SUITE(pipeline) {
     RUN_TEST(pipeline_commit_of_code_repairs);
     RUN_TEST(pipeline_commit_keeps_decorator_tags);
     RUN_TEST(pipeline_change_during_a_run_keeps_the_run);
+    RUN_TEST(pipeline_go_method_values_repair);
     RUN_TEST(pipeline_new_files_repair);
     RUN_TEST(pipeline_commit_keeps_override_links);
     RUN_TEST(pipeline_names_its_route);

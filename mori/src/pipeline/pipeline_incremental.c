@@ -2490,6 +2490,8 @@ typedef struct {
     bool markdown;
     bool hit;
 } closure_scan_file_t;
+extern bool mori_closure_go_methods(const char *stored, const char *fresh,
+                                    void (*add)(void *ctx, const char *name), void *ctx);
 extern bool mori_closure_kotlin_types(const char *stored, const char *fresh,
                                       void (*add)(void *ctx, const char *name), void *ctx);
 extern bool mori_closure_kotlin_type_scope_changed(const char *stored, const char *fresh);
@@ -5063,13 +5065,14 @@ static const char *closure_defs_of(const cbm_lsp_surface_row_t *rows, int count,
     return NULL;
 }
 
-static void closure_names_add_kotlin(void *names, const char *name) {
+static void closure_names_add_changed(void *names, const char *name) {
     closure_names_add(names, name, CLOSURE_NAME_DEFINITION);
 }
 
 /* Add the files whose text can refer to a name that this change gives or takes
- * away (closure_names.rs), or to a Kotlin name with another type
- * (closure_kotlin_types.rs), to the dependents. */
+ * away (closure_names.rs), to a Kotlin name with another type
+ * (closure_kotlin_types.rs) or to a Go method with another number of values
+ * (closure_go_methods.rs), to the dependents. */
 static const char *closure_plan_find_name_users(closure_plan_run_t *run) {
     int delta = run->n_changed + run->n_deleted;
     for (int i = 0; i < delta; i++) {
@@ -5079,9 +5082,14 @@ static const char *closure_plan_find_name_users(closure_plan_run_t *run) {
             const char *stored =
                 closure_defs_of(run->plan->stored_rows, run->plan->stored_count, rel);
             const char *fresh = closure_defs_of(run->probe_rows, run->probe_count, rel);
-            if (cbm_language_for_filename(rel) == CBM_LANG_KOTLIN && stored && fresh &&
-                !mori_closure_kotlin_types(stored, fresh, closure_names_add_kotlin, &run->names)) {
+            CBMLanguage lang = cbm_language_for_filename(rel);
+            if (lang == CBM_LANG_KOTLIN && stored && fresh &&
+                !mori_closure_kotlin_types(stored, fresh, closure_names_add_changed, &run->names)) {
                 return "kotlin_types_unreadable";
+            }
+            if (lang == CBM_LANG_GO && stored && fresh &&
+                !mori_closure_go_methods(stored, fresh, closure_names_add_changed, &run->names)) {
+                return "go_methods_unreadable";
             }
             continue;
         }
