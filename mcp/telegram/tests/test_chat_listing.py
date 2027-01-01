@@ -21,6 +21,11 @@ def configured_client(monkeypatch, dialogs):
             limit = kwargs.get("limit")
             return dialogs if limit is None else dialogs[:limit]
 
+        async def iter_dialogs(self, **kwargs):
+            self.calls.append(kwargs)
+            for row in dialogs:
+                yield row
+
         async def __call__(self, request):
             raise AssertionError("Listing metadata must not fetch per-chat details")
 
@@ -227,13 +232,10 @@ async def test_dialog_cursor_uses_raw_page_even_when_every_row_is_filtered(monke
     first = json.loads(await chats.list_chats(chat_type="user", limit=2, cursor="start"))
     assert first["results"] == []
     assert first["next_cursor"]
-    del dialogs[:2]
     last = json.loads(
         await chats.list_chats(chat_type="user", limit=2, cursor=first["next_cursor"])
     )
-    assert client.calls[-1] == dict(
-        limit=3, archived=None, offset_date=date, offset_id=17, offset_peer=-2, ignore_pinned=True
-    )
+    assert client.calls == [{"limit": 2, "archived": None}, {"archived": None}]
     assert [row["chat_id"] for row in last["results"]] == [-3, -4]
     assert last["next_cursor"] is None
     assert "next_cursor" not in json.loads(await chats.list_chats())
@@ -289,9 +291,10 @@ async def test_paged_dialogs_preserve_flood_wait(monkeypatch):
     client = configured_client(monkeypatch, [])
 
     async def limited(**kwargs):
+        yield dialog(1)
         raise errors.FloodWaitError(request=None, capture=420)
 
-    monkeypatch.setattr(client, "get_dialogs", limited)
+    monkeypatch.setattr(client, "iter_dialogs", limited)
     result = json.loads(await chats.list_chats(cursor="start"))
     assert result["error"]["wait_seconds"] == 420
     assert "next_cursor" not in result

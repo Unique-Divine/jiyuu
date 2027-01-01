@@ -331,8 +331,10 @@ Call `list_chats(chat_type="user", limit=50, cursor="start")`. Save the
 `results` and `next_cursor` together. Pass that cursor unchanged with the
 same account and filters until it is null. The limit of 1 to 100 counts
 dialogs before filtering, so even an empty page can have a next cursor.
-Pinned dialogs can precede newer chats. The cursor tracks that prefix
-until a dated, unpinned dialog supplies a chronological offset.
+Each cursor continues one Telethon iterator, keeping its buffered dialogs,
+dates, message IDs and input peers together. Use it once. Each account
+keeps up to eight active scans. After a restart, eviction or lost response,
+`cursor_expired` means to restart at `"start"` and deduplicate by chat ID.
 
 For each chat, call `get_history(chat_id=..., limit=100)`, then pass the
 smallest returned message ID as `before_id` for the next page. The boundary

@@ -482,49 +482,68 @@ def _extract_created_topic_id(result) -> Optional[int]:
     return None
 
 
+class _ExpiredCursor(Exception):
+    pass
+
+
+def _align_dialog_offset(iterator):
+    """Correct Telethon 1.46's next RPC at the end of its 100-dialog buffer."""
+    # Telethon pairs the last peer with the last dated message, even if
+    # they differ. Resume from one row and let its seen set drop overlaps.
+    request = iterator.request
+    last = iterator.buffer[-1]
+    request.exclude_pinned = not last.pinned
+    for row in reversed(iterator.buffer):
+        if row.date and row.pinned == last.pinned:
+            request.offset_peer = row.input_entity
+            request.offset_date = row.date
+            request.offset_id = row.message.id
+            return
+    # No dated row in this section. Keep the peer, not a pinned message.
+    request.offset_id = 0
+    request.offset_date = None
+
+
 async def _dialog_page(cl, limit: int, archived: bool | None, cursor: str):
-    """Page before filtering. Look ahead one row to distinguish an exact last page."""
+    """Continue the same Telethon iterator, including its buffer and resolved peers."""
     if not 1 <= limit <= 100:
         raise ValueError("Paged limit must be between 1 and 100")
-    anchor, _, prefix = cursor.partition("@")
-    skip = int(prefix or 0)
-    if not 0 <= skip <= 100:
-        raise ValueError("Invalid dialog prefix")
-    offsets = {}
-    if anchor != "start":
-        timestamp, message, peer = map(int, anchor.split(":"))
-        if timestamp <= 0 or message <= 0 or not peer:
-            raise ValueError("Invalid dialog cursor")
-        offsets = dict(
-            offset_date=datetime.fromtimestamp(timestamp, timezone.utc),
-            offset_id=message,
-            offset_peer=peer,
-            ignore_pinned=True,
-        )
-    dialogs = await cl.get_dialogs(limit=skip + limit + 1, archived=archived, **offsets)
-    page = dialogs[skip : skip + limit]
-    if len(dialogs) <= skip + limit:
-        return page, None
 
-    # Pinned chats need not be in date order. Until we have a dated, unpinned
-    # anchor, resume within this short prefix instead of jumping past newer chats.
-    for index in reversed(range(len(page))):
-        dialog = page[index]
-        message = getattr(dialog, "message", None)
-        if (
-            message is None
-            or getattr(dialog, "pinned", False)
-            or not getattr(message, "date", None)
-        ):
-            continue
-        anchor = f"{int(message.date.timestamp())}:{message.id}:{get_marked_id(dialog.entity)}"
-        skip = len(page) - index - 1
-        break
+    # A new iterator with offset_date drops undated dialogs. Keep the SDK's
+    # own continuation instead. Claim a token before awaiting to prevent two
+    # readers from splitting a page. Each account owns at most eight scans.
+    if not hasattr(cl, "_mcp_dialog_scans"):
+        cl._mcp_dialog_scans = {}
+    scans = cl._mcp_dialog_scans
+    if cursor == "start":
+        iterator = aiter(cl.iter_dialogs(archived=archived))
+        pending = []
     else:
-        skip += len(page)
-    following = f"{anchor}@{skip}" if skip else anchor
-    if following == cursor or skip > 100:
-        raise ValueError("Cannot advance dialog cursor")
+        scan = scans.pop(cursor, None)
+        if scan is None or scan[0] != archived:
+            raise _ExpiredCursor
+        _, iterator, pending = scan
+
+    def remember(token):
+        if len(scans) >= 8:
+            del scans[next(iter(scans))]
+        scans[token] = (archived, iterator, pending)
+
+    try:
+        while len(pending) <= limit:
+            dialog = await anext(iterator, None)
+            if dialog is None:
+                return pending, None
+            if hasattr(iterator, "request") and iterator.index == len(iterator.buffer):
+                _align_dialog_offset(iterator)
+            pending.append(dialog)
+    except Exception as error:
+        if cursor != "start" and is_wait_error(error):
+            remember(cursor)
+        raise
+    page, pending = pending[:limit], pending[limit:]
+    following = secrets.token_urlsafe(24)
+    remember(following)
     return page, following
 
 
@@ -544,7 +563,8 @@ async def list_chats(
 
     Args:
         cursor: Pass "start" for a page of 1 to 100 dialogs, then pass next_cursor
-            unchanged with the same filters. Stop only at null, even if results is empty.
+            once with the same account and filters. Stop only at null, even if results
+            is empty. After cursor_expired, restart with "start" and deduplicate by chat_id.
             Omit cursor for the original single-list response.
         chat_type: Filter by chat type ('user', 'group', 'channel', or None for all)
         limit: Maximum number of chats to retrieve from Telegram API (applied before filtering, so fewer results may be returned when filters are active).
@@ -675,6 +695,10 @@ async def list_chats(
             return "No chats found matching the criteria."
 
         return format_tool_result(records)
+    except _ExpiredCursor:
+        return json_result(
+            {"error": {"type": "cursor_expired", "message": "Restart with cursor=start"}}
+        )
     except Exception as e:
         return log_and_format_error(
             "list_chats",
