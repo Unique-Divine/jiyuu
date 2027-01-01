@@ -993,6 +993,19 @@ const void *cbm_kotlin_swap_known_blocks(KotlinLSPContext *ctx, const void *bloc
     return previous;
 }
 
+const void *cbm_kotlin_typed_call(const KotlinLSPContext *ctx);
+const void *cbm_kotlin_swap_typed_call(KotlinLSPContext *ctx, const void *call);
+
+const void *cbm_kotlin_typed_call(const KotlinLSPContext *ctx) {
+    return ctx->typed_call;
+}
+
+const void *cbm_kotlin_swap_typed_call(KotlinLSPContext *ctx, const void *call) {
+    const void *previous = ctx->typed_call;
+    ctx->typed_call = call;
+    return previous;
+}
+
 typedef struct {
     const CBMType *returns;
     bool callable;

@@ -6,6 +6,9 @@ use std::ptr;
 use crate::ffi_output;
 use crate::go_eval::native::{Type, cbm_type_named, cbm_type_unknown};
 use crate::kotlin_ast_signature::child_kind;
+use crate::kotlin_call_dispatch::{
+    TypedCall, cbm_kotlin_eval_call_expression, cbm_kotlin_swap_typed_call,
+};
 use crate::kotlin_constructors::cbm_kotlin_redirect_calls;
 use crate::kotlin_dsl_receiver::{LAMBDA_IT, LAMBDA_RECEIVER, UNKNOWN};
 use crate::kotlin_expression_nodes::{
@@ -594,9 +597,11 @@ pub(crate) unsafe extern "C" fn cbm_kotlin_process_call_with_lambda(
         let chain: Vec<_> =
             std::iter::successors(Some(call), |call| call_before(*call))
                 .collect();
+        let mut typed = None;
         for call in chain.into_iter().rev() {
             walk_arguments(
-                ctx, arena, registry, scope, it_type, this_type, call,
+                ctx, arena, registry, scope, it_type, this_type, &mut typed,
+                call,
             );
         }
     }
@@ -617,15 +622,16 @@ fn call_before(call: BorrowedNode<'_>) -> Option<BorrowedNode<'_>> {
     }
 }
 
-/// Walks the arguments of one call and its lambda.
-unsafe fn walk_arguments(
+/// Walks the arguments of one call and its lambda. `typed` is a call before it in the chain.
+unsafe fn walk_arguments<'tree>(
     ctx: *mut KotlinContext,
     arena: *mut Arena,
     registry: *const TypeRegistry,
     scope: *mut *mut c_void,
     it_type: *mut Type,
     this_type: *mut Type,
-    call: BorrowedNode<'_>,
+    typed: &mut Option<TypedCall<'tree>>,
+    call: BorrowedNode<'tree>,
 ) {
     // SAFETY: The callbacks borrow the live tree and context.
     unsafe {
@@ -640,12 +646,22 @@ unsafe fn walk_arguments(
             && let Some(callee) =
                 call.indexed_children().find(|child| child.is_named())
         {
-            // The calls before this lambda are already reported. A second time for each
-            // lambda would be their square in a long chain.
+            // The calls before this lambda are already reported, and the type of the last
+            // of them comes from that of the one before the lambda that was here last.
             let calls = cbm_kotlin_redirect_calls(ctx, ptr::null_mut());
+            let outer_typed = cbm_kotlin_swap_typed_call(
+                ctx,
+                typed.as_ref().map_or(ptr::null(), ptr::from_ref),
+            );
+            if let Some(before) = call_before(call) {
+                let ty = cbm_kotlin_eval_call_expression(ctx, before.as_raw());
+                let typed = typed.insert(TypedCall { call: before, ty });
+                cbm_kotlin_swap_typed_call(ctx, typed);
+            }
             let types = lambda_types(
                 ctx, arena, registry, *scope, *this_type, call, callee,
             );
+            cbm_kotlin_swap_typed_call(ctx, outer_typed);
             cbm_kotlin_redirect_calls(ctx, calls);
             let outer = *this_type;
             let block = KnownBlock {
