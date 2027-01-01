@@ -3,35 +3,41 @@
 
 use super::graph::*;
 use super::import_file::target_at;
+use super::package_file::outside;
 use super::{
     HashTable, PATH_LIMIT, c_bytes, cbm_pipeline_fqn_module, dirname, duplicate,
     join, limit,
 };
-use crate::import_path::is_script;
+use crate::import_path::{ends_with_import, is_script, stem};
 use std::ffi::{CStr, c_char, c_uint};
 use std::ptr::null;
 
 const COMPANION: &[u8] = b"Companion";
+
+/// Where an alias of `tsconfig.json` leads, or its `baseUrl`.
+pub(super) fn aliased(res: &ModuleContext<'_>, path: &[u8]) -> Option<Text> {
+    let source = res.source.filter(|_| !res.aliases.is_null())?;
+    let aliases =
+        unsafe { cbm_path_alias_find_for_file(res.aliases, source.as_ptr()) };
+    if aliases.is_null() {
+        return None;
+    }
+    with_c_string(path, |path| {
+        Text::new(unsafe { cbm_path_alias_resolve(aliases, path.as_ptr()) })
+    })
+}
+
+fn aliased_qn(res: &ModuleContext<'_>, path: &[u8]) -> Option<Text> {
+    fqn_module(res.project, aliased(res, path)?.bytes())
+}
 
 pub(super) fn module_qn(res: &ModuleContext<'_>, path: &[u8]) -> *mut c_char {
     if let Some(relative) = res.relative(path) {
         // The relative resolver already stripped an explicit JS/TS extension.
         return take_text(res.folder(relative.bytes()));
     }
-    if let Some(source) = res.source.filter(|_| !res.aliases.is_null()) {
-        let aliases = unsafe {
-            cbm_path_alias_find_for_file(res.aliases, source.as_ptr())
-        };
-        if !aliases.is_null() {
-            let aliased = with_c_string(path, |path| {
-                Text::new(unsafe {
-                    cbm_path_alias_resolve(aliases, path.as_ptr())
-                })
-            });
-            if let Some(aliased) = aliased {
-                return take_text(fqn_module(res.project, aliased.bytes()));
-            }
-        }
+    if let Some(aliased) = aliased_qn(res, path) {
+        return take_text(Some(aliased));
     }
 
     if let Some(map) = unsafe { pkgmap() } {
@@ -204,6 +210,9 @@ fn sibling<'a>(
     if path.is_empty() {
         return None;
     }
+    // `lodash/debounce` in a script is no `debounce.ts` next to it, but
+    // `@/lib/tool` can be.
+    let any_folder = !is_script(source) || path.starts_with(b".");
     let dir = dirname(source);
     let base = path.strip_prefix(b"./").unwrap_or(path);
     let (subdir, filename) = split_last(base, b'/').unwrap_or((b"", base));
@@ -233,6 +242,11 @@ fn sibling<'a>(
             (!php || node.php())
                 && targetable(node)
                 && node.other_than(res.source_qn)
+                && (any_folder
+                    || node.path().is_some_and(|file| {
+                        file != source
+                            && ends_with_import(stem(file), stem(path))
+                    }))
         })
     })
 }
@@ -441,6 +455,17 @@ fn companion_target<'a>(
         .reduce(|best, node| if qn_before(node, best) { node } else { best })
 }
 
+/// The script that has the import. A path such as `vitest/config` is not the
+/// file `vitest.config.ts` itself, though both give one qualified name.
+fn own_script(res: &Resolution<'_>, node: &Node) -> bool {
+    res.modules
+        .source
+        .map(CStr::to_bytes)
+        .is_some_and(|source| {
+            is_script(source) && module_file(node) && node.path() == Some(source)
+        })
+}
+
 pub(super) fn module_prefixes<'a>(
     res: &Resolution<'a>,
     mut work: &[u8],
@@ -452,6 +477,7 @@ pub(super) fn module_prefixes<'a>(
         (!php || node.php())
             && targetable(node)
             && node.other_than(res.source_qn)
+            && !own_script(res, node)
     };
     loop {
         if rust {
@@ -506,10 +532,13 @@ fn symbol_fallback<'a>(
     let py_external =
         lang == Language::Python && !super::python::module_in_project(res, path);
     let source = res.modules.source.map_or(b"".as_slice(), CStr::to_bytes);
+    let script = is_script(source);
     for (index, name) in names.into_iter().enumerate() {
         // `useState` of `react` is no method `react` of the project. A symbol
         // with another name can only show the file that the path names.
+        // The name of a default import is free, so only the path counts.
         let other_name = other_member(imp, name);
+        let check_place = other_name || (script && imp.member() != Some(name));
         let mut best: Option<(u8, &Node, &Node)> = None;
         for node in nodes(res.graph.name(name)) {
             if (php && !node.php())
@@ -529,8 +558,10 @@ fn symbol_fallback<'a>(
             {
                 continue;
             }
-            let hit = if other_name {
-                target_at(res, source, path, node)
+            let hit = if check_place {
+                target_at(res, source, path, node).map(|(rank, file)| {
+                    (rank, if other_name { file } else { node })
+                })
             } else {
                 Some((0, node))
             };
@@ -559,6 +590,20 @@ fn generic<'a>(
     lang: Language,
     php: bool,
 ) -> Option<&'a Node> {
+    if is_script(source)
+        && let Some(target) = super::package_file::below_base(res, source, path)
+    {
+        return Some(target);
+    }
+    // An alias can have the name of a package, and comes before it.
+    if is_script(source)
+        && outside(source, path)
+        && aliased_qn(&res.modules, path)
+            .is_none_or(|qn| res.graph.qn(qn.bytes()).is_none())
+    {
+        return None;
+    }
+
     // Some callers have no map at hand, although this run has one.
     if let Some(target) = namespaces
         .or_else(|| unsafe { nsmap() })
@@ -567,7 +612,10 @@ fn generic<'a>(
         return Some(target);
     }
 
-    if let Some(target) = res.module(path).filter(|node| !php || node.php()) {
+    if let Some(target) = res
+        .module(path)
+        .filter(|node| (!php || node.php()) && !own_script(res, node))
+    {
         if module_file(target)
             && let (Some(qn), Some(sym)) =
                 (target.qn(), symbol(path).filter(|name| valid_symbol(name)))
@@ -594,6 +642,11 @@ fn generic<'a>(
         && let Some(target) = super::package_file::below_package(res, path)
     {
         return target;
+    }
+    if is_script(source)
+        && let Some(target) = super::package_file::above(res, source, path)
+    {
+        return Some(target);
     }
 
     if lang == Language::Rust
