@@ -1,6 +1,6 @@
 //! Variables, parameters, and destructuring in TypeScript lexical scopes.
 
-use std::ffi::{c_char, c_void};
+use std::ffi::{CStr, c_char, c_void};
 use std::ptr::null;
 
 use crate::go_eval::native::{Type, cbm_type_unknown};
@@ -24,6 +24,8 @@ struct Operations {
     evaluate: unsafe extern "C" fn(Native, RawNode) -> Type,
     parse_type: unsafe extern "C" fn(Native, RawNode) -> Type,
     member: unsafe extern "C" fn(Native, Type, *const c_char) -> Type,
+    /// The exported name that the file's import gives a renamed name, or NULL.
+    exported: unsafe extern "C" fn(Native, *const c_char) -> *const c_char,
 }
 
 #[repr(C)]
@@ -119,6 +121,24 @@ impl Bindings<'_> {
         }
     }
 
+    /// With `import { other as run } from './kit'`, `run` of
+    /// `const { run } = await import('./kit')` is not that import.
+    unsafe fn hide_other_import(&self, member: RawNode, local: RawNode) {
+        // SAFETY: Both nodes belong to the source, and the names to the arena.
+        unsafe {
+            let (member, local) = (self.text(member), self.text(local));
+            if member.is_null() || local.is_null() {
+                return;
+            }
+            let exported = (self.ops.exported)(self.input.native, local);
+            if !exported.is_null()
+                && CStr::from_ptr(exported) != CStr::from_ptr(member)
+            {
+                self.bind(local, cbm_type_unknown());
+            }
+        }
+    }
+
     unsafe fn declaration(&self, node: RawNode) {
         // SAFETY: The declarator and callback results remain live in the resolver.
         unsafe {
@@ -133,6 +153,9 @@ impl Bindings<'_> {
             let taken =
                 require_names::names(BorrowedNode::from_root(&node), source);
             if !taken.is_empty() {
+                for (member, local) in taken {
+                    self.hide_other_import(*member.as_raw(), *local.as_raw());
+                }
                 return;
             }
             let declared = node
