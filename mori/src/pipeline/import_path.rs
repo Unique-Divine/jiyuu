@@ -44,6 +44,17 @@ pub(crate) fn split_package(path: &[u8]) -> Option<(&[u8], &[u8])> {
         .then_some((name, rest))
 }
 
+/// The package of an import, with or without a path below it.
+#[cfg_attr(not(feature = "native-engine-abi"), allow(dead_code))]
+pub(crate) fn package_name(path: &[u8]) -> Option<&[u8]> {
+    if let Some((name, _)) = split_package(path) {
+        return Some(name);
+    }
+    let parts = path.split(|&byte| byte == b'/').count();
+    let wanted = if path.starts_with(b"@") { 2 } else { 1 };
+    (parts == wanted && !matches!(path, b"" | b"." | b"..")).then_some(path)
+}
+
 /// Where the source of `file` may lie in its package. `dist/locale/words.js`
 /// is built from `src/locale/words.ts`, and `locale/words` may be short for
 /// a file below `src`.
@@ -61,14 +72,26 @@ pub(crate) fn sources(file: &[u8]) -> Vec<Vec<u8>> {
 }
 
 /// What follows an alias or a scope: `app/data/encode` for
-/// `@acme/app/data/encode`, `shared/tool` for `@/shared/tool`.
+/// `@acme/app/data/encode`, `shared/tool` for `@/shared/tool` and for
+/// `@/../shared/tool`.
 fn below_alias(path: &[u8]) -> Option<&[u8]> {
-    let (first, rest) = split_first(path)?;
+    let (first, mut rest) = split_first(path)?;
+    while let Some(above) = rest.strip_prefix(b"../") {
+        rest = above;
+    }
     match first {
         b"@" | b"~" | b"#" | b"@@" | b"~~" | [b'$', ..] => Some(rest),
         [b'@', ..] => Some(rest).filter(|rest| rest.contains(&b'/')),
         _ => None,
     }
+}
+
+/// The path behind an alias that no package can be called. What `#/` means is
+/// written in `package.json`.
+#[cfg_attr(not(feature = "native-engine-abi"), allow(dead_code))]
+pub(crate) fn below_root(path: &[u8]) -> Option<&[u8]> {
+    let (first, rest) = split_first(path)?;
+    (matches!(first, b"@" | b"~") && !rest.starts_with(b"..")).then_some(rest)
 }
 
 /// Does `file` (or a folder) lie at `path`, which is no relative path? The
@@ -94,13 +117,32 @@ pub(crate) fn ends_with_import(file: &[u8], path: &[u8]) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{ends_with_import, sources, split_package, stem};
+    use super::{ends_with_import, package_name, sources, split_package, stem};
+
+    #[test]
+    fn package_names() {
+        for (path, want) in [
+            ("kit", Some("kit")),
+            ("kit/words/a", Some("kit")),
+            ("@acme/kit", Some("@acme/kit")),
+            ("@acme/kit/words", Some("@acme/kit")),
+            ("@acme", None),
+            ("./kit", None),
+            ("..", None),
+            ("", None),
+        ] {
+            let want = want.map(str::as_bytes);
+            assert_eq!(package_name(path.as_bytes()), want, "{path}");
+        }
+    }
 
     #[test]
     fn packages_and_aliases() {
         for (path, file, named) in [
             ("@/shared/tool", "pkg/src/shared/tool", true),
             ("@/shared/tool", "pkg/src/other/tool", false),
+            ("@/../kit/src/tool", "kit/src/tool", true),
+            ("@/../kit/src/tool", "src/tool", false),
             ("~/tool", "src/tool", true),
             ("~~/server/tool", "server/tool", true),
             ("@@/server/tool", "server/tool", true),
