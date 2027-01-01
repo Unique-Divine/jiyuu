@@ -5050,6 +5050,85 @@ TEST(incremental_unchecked_file_goes_once_it_is_deleted) {
     }
     PASS();
 }
+
+static void take_permission(void *path) {
+    (void)chmod(path, 0);
+}
+
+/* A file that Mori may not read stays out of a first index. Later its nodes
+ * stay as they were. It must not stop the other files from being indexed. */
+TEST(incremental_file_without_permission_does_not_stop_the_run) {
+    static const char x[] = "SELECT COUNT(*) FROM nodes WHERE file_path = 'x.py'";
+    static const char y[] = "SELECT COUNT(*) FROM nodes WHERE file_path = 'y.py'";
+    static const char edited[] = "SELECT COUNT(*) FROM nodes WHERE name = 'y' AND end_line = 4";
+    static const char named[] =
+        "SELECT COUNT(*) FROM index_coverage WHERE rel_path = 'x.py' AND detail = 'no-permission'";
+    char tmp[256];
+    snprintf(tmp, sizeof(tmp), "/tmp/cbm_denied_XXXXXX");
+    ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
+    write_temp_file(tmp, "x.py", "def x():\n    return 1\n");
+    write_temp_file(tmp, "y.py", "def y():\n    return 2\n");
+    char db[512];
+    char path[512];
+    char other[512];
+    snprintf(db, sizeof(db), "%s/denied.db", tmp);
+    snprintf(path, sizeof(path), "%s/x.py", tmp);
+    snprintf(other, sizeof(other), "%s/y.py", tmp);
+    take_permission(path);
+    FILE *readable = fopen(path, "r");
+    if (readable) { /* such as root */
+        fclose(readable);
+        th_rmtree(tmp);
+        SKIP_PLATFORM("this user may read every file");
+    }
+    ASSERT_EQ(k8s_inc_index(tmp, db), 0);
+    ASSERT_EQ(k8s_inc_count(db, x), 0);
+    ASSERT_GT(k8s_inc_count(db, y), 0);
+    ASSERT_EQ(k8s_inc_count(db, named), 1);
+
+    ASSERT_EQ(chmod(path, 0600), 0);
+    ASSERT_EQ(k8s_inc_index(tmp, db), 0);
+    int count = k8s_inc_count(db, x);
+    ASSERT_GT(count, 0);
+    ASSERT_EQ(k8s_inc_count(db, named), 0);
+
+    take_permission(path);
+    /* No new function: that would build in full, which leaves x.py out. */
+    write_temp_file(tmp, "y.py", "def y():\n    a = 1\n    b = 2\n    return a + b\n");
+    ASSERT_EQ(k8s_inc_index(tmp, db), 0);
+    ASSERT_EQ(cbm_pipeline_incremental_test_last_route(), CBM_INCREMENTAL_ROUTE_CLOSURE_REPAIR);
+    ASSERT_EQ(k8s_inc_count(db, x), count);
+    ASSERT_EQ(k8s_inc_count(db, edited), 1);
+    ASSERT_EQ(k8s_inc_count(db, named), 1);
+
+    /* Nothing can be read: an error, and the index stays. */
+    take_permission(other);
+    ASSERT_NEQ(k8s_inc_index(tmp, db), 0);
+    ASSERT_EQ(k8s_inc_count(db, x), count);
+    ASSERT_EQ(k8s_inc_count(db, edited), 1);
+    ASSERT_EQ(chmod(other, 0600), 0);
+
+    /* A file that loses its permission while the run reads it: the index stays,
+     * and the next run goes on without the file. */
+    ASSERT_EQ(chmod(path, 0600), 0);
+    write_temp_file(tmp, "x.py", "def x():\n    return 1\n\n\ndef more():\n    return 4\n");
+    cbm_pipeline_t *p = cbm_pipeline_new(tmp, db, CBM_MODE_FULL);
+    ASSERT_NOT_NULL(p);
+    cbm_pipeline_set_project_name(p, "k8sinc");
+    cbm_pipeline_incremental_test_before_final_manifest_once(take_permission, path);
+    int rc = cbm_pipeline_run(p);
+    cbm_pipeline_free(p);
+    cbm_pipeline_incremental_test_reset_faults();
+    ASSERT_EQ(rc, CBM_PIPELINE_ABORT_PRESERVE_DB);
+    ASSERT_EQ(k8s_inc_count(db, x), count);
+    ASSERT_EQ(k8s_inc_index(tmp, db), 0);
+    ASSERT_EQ(k8s_inc_count(db, x), count);
+    ASSERT_EQ(chmod(path, 0600), 0);
+    ASSERT_EQ(k8s_inc_index(tmp, db), 0);
+    ASSERT_GT(k8s_inc_count(db, x), count);
+    th_rmtree(tmp);
+    PASS();
+}
 #endif
 
 /* Deleting the only file that starts a program leaves no Process node
@@ -20032,11 +20111,11 @@ TEST(pipeline_new_source_moves_the_imports_of_its_package) {
         {"packages/gauge/package.json", "{\"name\": \"@acme/gauge\", \"main\": \"dist/index.js\"}"},
         {"packages/gauge/lib/gauge.ts", TWO("gauge")},
         {"packages/hue/package.json", "{\"name\": \"@acme/hue\", \"exports\": {\"./color\": "
-                                      "{\"types\": \"./dist/tint.d.ts\"}}}"},
+                                      "{\"default\": \"./dist/tint.js\"}}}"},
         {"packages/hue/src/base.ts", "export const base = 1;\n"},
-        {"app/dial.ts", USE("@acme/dial", "dial")},
-        {"app/gauge.ts", USE("@acme/gauge", "gauge")},
-        {"app/hue.ts", USE("@acme/hue/color", "tint")},
+        {"app/use_dial.ts", USE("@acme/dial", "dial")},
+        {"app/use_gauge.ts", USE("@acme/gauge", "gauge")},
+        {"app/use_hue.ts", USE("@acme/hue/color", "tint")},
     };
     static const char *const added[][2] = {
         {"packages/dial/src/main.ts", "export * from './dial';\n"},
@@ -20047,9 +20126,9 @@ TEST(pipeline_new_source_moves_the_imports_of_its_package) {
 #undef USE
     /* Where the import goes before and after the files are added. */
     static const char *const want[][3] = {
-        {".dial.ts.__file__", ".packages.dial.src", ".packages.dial.src.main"},
-        {".gauge.ts.__file__", ".packages.gauge", ".packages.gauge.src"},
-        {".hue.ts.__file__", NULL, ".packages.hue.src.tint"},
+        {".use_dial.ts.__file__", ".packages.dial.src", ".packages.dial.src.main"},
+        {".use_gauge.ts.__file__", ".packages.gauge", ".packages.gauge.src"},
+        {".use_hue.ts.__file__", NULL, ".packages.hue.src.tint"},
     };
     char tmp[256];
     snprintf(tmp, sizeof(tmp), "/tmp/cbm_import_symbol_XXXXXX");
@@ -48577,6 +48656,7 @@ SUITE(pipeline_semantic_manifest_repro) {
     RUN_TEST(incremental_shell_deploy_edit_keeps_its_edges);
 #ifndef _WIN32
     RUN_TEST(incremental_unchecked_file_goes_once_it_is_deleted);
+    RUN_TEST(incremental_file_without_permission_does_not_stop_the_run);
 #endif
     RUN_TEST(incremental_deleted_spawner_drops_its_process);
     RUN_TEST(incremental_deleted_caller_drops_its_route);

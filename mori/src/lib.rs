@@ -1781,6 +1781,9 @@ mod edge_writers;
 #[path = "pipeline/existing_generation.rs"]
 mod existing_generation;
 #[cfg(any(feature = "native-engine-abi", test))]
+#[path = "pipeline/file_access.rs"]
+mod file_access;
+#[cfg(any(feature = "native-engine-abi", test))]
 #[path = "pipeline/file_structure.rs"]
 mod file_structure;
 #[cfg(any(feature = "native-engine-abi", test))]
