@@ -231,3 +231,109 @@ mod ffi {
         unsafe { super::has_go_method(slice(text, len), bytes(suffix)) }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The rule holds for the first names and not for the others.
+    fn check(rule: impl Fn(&[u8]) -> bool, yes: &[&str], no: &[&str]) {
+        for name in yes {
+            assert!(rule(name.as_bytes()), "{name}");
+        }
+        for name in no {
+            assert!(!rule(name.as_bytes()), "{name}");
+        }
+    }
+
+    #[test]
+    fn names_of_infrastructure_files() {
+        check(
+            is_helm_values,
+            &[
+                "values.yaml",
+                "values.yml",
+                "values-prod.yaml",
+                "values-a.b.yml",
+            ],
+            &[
+                "values",
+                "values-.yaml",
+                "values-prod",
+                "values.json",
+                "my-values.yaml",
+            ],
+        );
+        check(
+            is_kustomization,
+            &["kustomization.yaml", "Kustomization.YML"],
+            &["kustomization", "kustomization.yaml.bak"],
+        );
+        check(
+            is_build_file,
+            &[
+                "compose.yaml",
+                "a/docker-compose.yml",
+                "compose-dev.yaml",
+                "docker-compose_ci.yml",
+                "skaffold.yaml",
+            ],
+            &[
+                "compose",
+                "composer.yaml",
+                "compose.json",
+                "my-compose.yaml",
+            ],
+        );
+        check(
+            is_gqlgen_config,
+            &["gqlgen.yml", "a/.gqlgen.yaml"],
+            &["gqlgen.json", "..gqlgen.yml", "gqlgen.yml/a"],
+        );
+    }
+
+    #[test]
+    fn a_manifest_names_its_version_near_the_start() {
+        let text = b"kind: Pod\napiversion: v1\n";
+        assert!(is_manifest(b"pod.yaml", text));
+        assert!(!is_manifest(b"kustomization.yaml", text));
+        assert!(!is_manifest(b"pod.yaml", b"kind: Pod\n"));
+        let late = [&[b' '; 4090][..], text].concat();
+        assert!(!is_manifest(b"pod.yaml", &late));
+    }
+
+    #[test]
+    fn only_definitions_at_the_top_are_schema() {
+        check(
+            defines_schema,
+            &[
+                "type A { b: Int }",
+                "# query\nextend type A { b: Int }",
+                "query { a } enum B { C }",
+                "\"\"\"a \" text\"\"\" scalar D",
+                "} type A",
+            ],
+            &[
+                "",
+                "query { type }",
+                "# type A",
+                "\"type\"",
+                "\"\"\"type A",
+                "query A($type: Int) { b }",
+                "mytype A",
+            ],
+        );
+    }
+
+    #[test]
+    fn a_method_has_a_receiver_with_the_suffix() {
+        let has = |text: &str| has_go_method(text.as_bytes(), b"Resolver");
+        assert!(has("func (r *queryResolver) A() {}"));
+        assert!(has("x\nfunc\t( r *Resolver ) A() {}"));
+        assert!(!has("func A(r *Resolver) {}"));
+        assert!(!has("func (r *Server) A() {}"));
+        assert!(!has("func (r *Resolver\n) A() {}"));
+        assert!(!has("myfunc (r *Resolver) A() {}"));
+        assert!(has_go_method(b"func (s Server) A() {}", b""));
+    }
+}
