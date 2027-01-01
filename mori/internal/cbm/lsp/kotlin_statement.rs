@@ -13,6 +13,7 @@ use crate::kotlin_if_smart_cast::cbm_kotlin_process_if_expression;
 use crate::kotlin_lambda::cbm_kotlin_visit_lambda_statement;
 use crate::kotlin_trailing_lambda::cbm_kotlin_process_call_with_lambda;
 use crate::kotlin_type_node::{KotlinContext, cbm_kotlin_eval_expression_type};
+use crate::kotlin_type_tests::TypeTests;
 use crate::kotlin_when_smart_cast::cbm_kotlin_process_when_expression;
 use crate::native_tree::{BorrowedNode, RawNode};
 use crate::native_type_registry::{Arena, TypeRegistry};
@@ -57,19 +58,23 @@ unsafe extern "C" fn cbm_kotlin_process_statement(
                 // The call walker binds the property before walking its initializer.
                 cbm_kotlin_resolve_call_child(ctx, statement);
             }
-            b"function_declaration" => cbm_kotlin_process_local_function(
-                ctx,
-                arena,
-                scope,
-                enclosing_func,
-                module,
-                package,
-                *this_type,
-                statement,
-            ),
+            b"function_declaration" => {
+                TypeTests { ctx, arena }.end_casts(*scope, node);
+                cbm_kotlin_process_local_function(
+                    ctx,
+                    arena,
+                    scope,
+                    enclosing_func,
+                    module,
+                    package,
+                    *this_type,
+                    statement,
+                );
+            }
             b"class_declaration" | b"object_declaration" => {}
             b"if_expression" => {
-                cbm_kotlin_process_if_expression(ctx, arena, scope, statement)
+                cbm_kotlin_process_if_expression(ctx, arena, scope, statement);
+                TypeTests { ctx, arena }.bind_after_if(*scope, node);
             }
             b"when_expression" => {
                 cbm_kotlin_process_when_expression(ctx, arena, scope, statement)
