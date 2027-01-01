@@ -5065,6 +5065,91 @@ TEST(incremental_config_without_aliases_repairs_once) {
 }
 
 #ifndef _WIN32
+/* A closed configuration can still have aliases, so the calls through them stay. Once
+ * it is gone or opens, one repair leads them where a new index has them. */
+TEST(incremental_closed_config_keeps_its_calls) {
+    static const char aliases[] = "{\"compilerOptions\":{\"paths\":{\"@/*\":[\"src/*\"]}}}";
+    static const char other[] = "{\"compilerOptions\":{\"paths\":{\"@/*\":[\"lib/*\"]}}}";
+    static const char calls[] =
+        "SELECT COUNT(*) FROM edges e JOIN nodes s ON s.id = e.source_id JOIN nodes t ON t.id = "
+        "e.target_id WHERE e.type = 'CALLS' AND s.name = 'b' AND t.file_path = '%s/a.ts'";
+    static const struct {
+        const char *what, *config, *folder; /* the folder is closed, NULL: the file */
+        const char *text;                   /* NULL deletes the file */
+    } cases[] = {
+        {"closed, deleted", "tsconfig.json", NULL, NULL},
+        {"closed, {}", "tsconfig.json", NULL, "{}"},
+        {"closed, the same aliases", "tsconfig.json", NULL, aliases},
+        {"closed, other aliases", "tsconfig.json", NULL, other},
+        {"closed folder, deleted", "web/conf/tsconfig.json", "web/conf", NULL},
+        {"closed folder, {}", "web/conf/tsconfig.json", "web/conf", "{}"},
+    };
+    enum { CASES = sizeof(cases) / sizeof(cases[0]) };
+    int wrong = 0;
+    for (int i = 0; i < CASES; i++) {
+        bool inner = cases[i].folder != NULL;
+        char tmp[256], db[512], fresh[512], path[512], closed[512], src[400], lib[400], text[160];
+        snprintf(tmp, sizeof(tmp), "/tmp/cbm_closed_config_XXXXXX");
+        ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
+        snprintf(db, sizeof(db), "%s/closed.db", tmp);
+        snprintf(fresh, sizeof(fresh), "%s/fresh.db", tmp);
+        snprintf(path, sizeof(path), "%s/%s", tmp, cases[i].config);
+        snprintf(closed, sizeof(closed), "%s/%s", tmp, inner ? cases[i].folder : cases[i].config);
+        snprintf(src, sizeof(src), calls, "src");
+        snprintf(lib, sizeof(lib), calls, "lib");
+        snprintf(text, sizeof(text), "{\"compilerOptions\":{\"paths\":{\"@/*\":[\"%ssrc/*\"]}}}",
+                 inner ? "../../" : "");
+        write_temp_file(tmp, "src/a.ts", "export function a() { return 1; }\n");
+        write_temp_file(tmp, "lib/a.ts", "export function a() { return 2; }\n");
+        write_temp_file(tmp, inner ? "web/conf/b.ts" : "web/b.ts",
+                        "import { a } from '@/a';\nexport function b() { return a(); }\n");
+        write_temp_file(tmp, cases[i].config, text);
+        ASSERT_EQ(k8s_inc_index(tmp, db), 0);
+        int before = k8s_inc_count(db, src);
+        ASSERT_EQ(chmod(closed, 0), 0);
+        FILE *readable = fopen(path, "r");
+        if (readable) { /* such as root */
+            fclose(readable);
+            ASSERT_EQ(chmod(closed, inner ? 0700 : 0600), 0);
+            th_rmtree(tmp);
+            SKIP_PLATFORM("this user may read every file");
+        }
+        /* The calls stay right while it is closed, whatever a run does. */
+        int shut = k8s_inc_index(tmp, db), during = k8s_inc_count(db, src);
+        cbm_incremental_route_t first = cbm_pipeline_incremental_test_last_route();
+        shut |= k8s_inc_index(tmp, db);
+        during += k8s_inc_count(db, src);
+        cbm_incremental_route_t second = cbm_pipeline_incremental_test_last_route();
+        ASSERT_EQ(chmod(closed, inner ? 0700 : 0600), 0);
+        (void)cbm_unlink(path);
+        if (cases[i].text) {
+            write_temp_file(tmp, cases[i].config, cases[i].text);
+        }
+        int rc = k8s_inc_index(tmp, db);
+        cbm_incremental_route_t route = cbm_pipeline_incremental_test_last_route();
+        rc |= k8s_inc_index(tmp, db);
+        cbm_incremental_route_t next = cbm_pipeline_incremental_test_last_route();
+        rc |= k8s_inc_index(tmp, fresh);
+        int to_src = k8s_inc_count(db, src), to_lib = k8s_inc_count(db, lib);
+        int new_src = k8s_inc_count(fresh, src), new_lib = k8s_inc_count(fresh, lib);
+        bool good = before == 1 && shut == 0 && during == 2 && rc == 0 &&
+                    route == CBM_INCREMENTAL_ROUTE_CLOSURE_REPAIR &&
+                    next == CBM_INCREMENTAL_ROUTE_NOOP && to_src == new_src && to_lib == new_lib &&
+                    to_src == (cases[i].text == aliases);
+        printf("    %s: before %d, closed %d of 2 with routes %d %d, then routes %d %d, to src %d "
+               "of %d, "
+               "to lib %d of %d%s\n",
+               cases[i].what, before, during, (int)first, (int)second, (int)route, (int)next,
+               to_src, new_src, to_lib, new_lib, good ? "" : " WRONG");
+        wrong += !good;
+        th_rmtree(tmp);
+    }
+    ASSERT_EQ(wrong, 0);
+    PASS();
+}
+#endif
+
+#ifndef _WIN32
 /* A file that cannot be checked keeps its nodes. They must go once the file is
  * surely gone, so the update has to remember the file. */
 TEST(incremental_unchecked_file_goes_once_it_is_deleted) {
@@ -50271,6 +50356,9 @@ SUITE(pipeline_semantic_manifest_repro) {
     RUN_TEST(incremental_infra_routes_follow_links_in_other_files);
     RUN_TEST(incremental_shell_deploy_edit_keeps_its_edges);
     RUN_TEST(incremental_config_without_aliases_repairs_once);
+#ifndef _WIN32
+    RUN_TEST(incremental_closed_config_keeps_its_calls);
+#endif
 #ifndef _WIN32
     RUN_TEST(incremental_unchecked_file_goes_once_it_is_deleted);
     RUN_TEST(incremental_file_without_permission_does_not_stop_the_run);
