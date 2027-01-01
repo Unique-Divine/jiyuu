@@ -3,7 +3,7 @@ import os
 import pytest
 
 from telegram_mcp.bot_identity import BotIdentity, for_broker
-from telegram_mcp.session_store import State, StoreError
+from telegram_mcp.session_store import CUSTODY_ID, State, StoreError
 
 
 def test_staging_requires_disposable_pins_and_isolated_state(monkeypatch, tmp_path):
@@ -37,3 +37,5 @@ def test_default_broker_pins_production_bot_only(monkeypatch, tmp_path):
     monkeypatch.setenv("BOKU_HOME", os.fspath(root))
     state = State.discover()
     assert for_broker(state, {43}, {}) == BotIdentity(8983431101, "SaiTeam_bot")
+    with pytest.raises(StoreError, match="custody account cannot run"):
+        for_broker(state, {43, CUSTODY_ID}, {})

@@ -106,7 +106,6 @@ class Profile:
                 or not isinstance(session_string, str)
                 or type(user_id) is not int
                 or not 0 < user_id < 2**63
-                or user_id == CUSTODY_ID
             ):
                 raise ValueError
             if self_key := StringSession(session_string).auth_key:
@@ -132,11 +131,7 @@ class Profile:
 
 
 def validate_identity(user: object, expected: int) -> None:
-    if (
-        getattr(user, "id", None) != expected
-        or getattr(user, "bot", True)
-        or expected == CUSTODY_ID
-    ):
+    if getattr(user, "id", None) != expected or getattr(user, "bot", True):
         raise StoreError("Telegram authorization does not match the approved human profile")
 
 

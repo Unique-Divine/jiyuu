@@ -55,9 +55,9 @@ def test_state_accepts_legacy_readable_parents_but_requires_private_children(
         store.State.discover()
 
 
-def test_stored_profile_refuses_custody_bots_and_bad_payloads():
-    with pytest.raises(store.StoreError, match="Invalid encrypted"):
-        store.Profile.parse(demo_profile(store.CUSTODY_ID))
+def test_stored_profile_accepts_custody_and_refuses_bots_and_bad_payloads():
+    custody = store.Profile.parse(demo_profile(store.CUSTODY_ID))
+    store.validate_identity(SimpleNamespace(id=custody.user_id, bot=False), store.CUSTODY_ID)
     with pytest.raises(store.StoreError, match="Invalid encrypted"):
         store.Profile.parse(b"bad secret")
     for entry in [SimpleNamespace(id=12, bot=False), SimpleNamespace(id=42, bot=True), None]:

@@ -32,6 +32,8 @@ def for_broker(
     accounts: set[int],
     env: Mapping[str, str] = os.environ,
 ) -> BotIdentity:
+    if CUSTODY_ID in accounts:
+        raise StoreError("The custody account cannot run in the shared broker")
     if not any(name in env for name in STAGE_VARIABLES):
         pin_environment(state, "production")
         return BotIdentity()

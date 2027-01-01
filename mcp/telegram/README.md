@@ -403,8 +403,8 @@ and the socket, lock files, and fill journal go to `telegram-mcp/run/`.
 The service keeps the broker and Telegram clients alive across MCP client
 disconnects. The regular POSIX MCP runner takes the same lock for an existing
 authorization it can read before connecting. A lock applies on the host
-running the Telegram connection and within the selected BOKU_HOME. The designated custody
-account remains on its dedicated service.
+running the Telegram connection and within the selected BOKU_HOME. The custody account
+can be a named profile for the ordinary MCP. Broker mode refuses it.
 
 
 For staging, use a separate `BOKU_HOME` and set `SAI_STAGING_BOT_ID`,
