@@ -37676,12 +37676,17 @@ TEST(pipeline_kotlin_default_package) {
 
 /* Files without a `package` line share their classes. Each keeps the name of its file. */
 TEST(pipeline_kotlin_parents_without_a_package) {
-    enum { FILES = 4, PADDING = 60 };
-    const char *files[FILES + PADDING] = {"Pets.kt", "Use.kt", "a/Twin.kt", "b/Twin.kt"};
+    enum { FILES = 11, PADDING = 60 };
+    const char *files[FILES + PADDING] = {
+        "Pets.kt",       "Use.kt",     "a/Twin.kt",   "b/Twin.kt",   "Den.kt",  "Hut.kt",
+        "app/Goat.java", "app/Kid.kt", "lib/Fish.kt", "app/Carp.kt", "Calls.kt"};
     const char *contents[FILES + PADDING] = {
         "open class Pet {\n    open fun speak() {}\n}\n"
         "class Cat : Pet() {\n    override fun speak() {}\n}\n"
-        "class Dog : Pet() {\n    override fun speak() {}\n}\n",
+        "class Dog : Pet() {\n    override fun speak() {}\n}\n"
+        "class Ball {\n    fun roll() {}\n}\n"
+        "open class Fish {\n    open fun swim() {}\n}\n"
+        "open class Goat {\n    fun climb() {}\n}\n",
         "class Bark : Pet()\n"
         "class Home(val pet: Bark)\n"
         "fun inherited(o: Bark) { o.speak() }\n"
@@ -37690,14 +37695,53 @@ TEST(pipeline_kotlin_parents_without_a_package) {
         "open class Same {\n    open fun run() {}\n}\nclass Left : Same()\n"
         "fun left(o: Left) { o.run() }\n",
         "open class Same {\n    open fun run() {}\n}\nclass Right : Same()\n"
-        "fun right(o: Right) { o.run() }\n"};
+        "fun right(o: Right) { o.run() }\n",
+        "open class Den {\n"
+        "    class Ball {\n"
+        "        fun roll() {}\n"
+        "    }\n"
+        "\n"
+        "    val own: Ball = Ball()\n"
+        "}\n",
+        "class Hut : Den() {\n"
+        "    val far: Ball = Ball()\n"
+        "}\n",
+        "public class Goat {\n"
+        "    public void climb() {}\n"
+        "}\n",
+        "class Kid : Goat()\n",
+        "package lib\n"
+        "\n"
+        "open class Fish {\n"
+        "    open fun swim() {}\n"
+        "}\n",
+        "import lib.*\n"
+        "\n"
+        "class Carp : Fish()\n"
+        "class Tank(val fish: Fish)\n",
+        "fun nested(d: Den) { d.own.roll() }\n"
+        "fun java(k: Kid) { k.climb() }\n"
+        "fun nestedInParent(h: Hut) { h.far.roll() }\n"
+        "fun imported(c: Carp) { c.swim() }\n"
+        "fun importedProperty(t: Tank) { t.fish.swim() }\n"};
     static const struct {
         const char *caller, *callee;
         int count;
-    } calls[] = {{".inherited", ".Pet.speak", 1},   {".property", ".Pet.speak", 1},
-                 {".several", ".Pet.speak", 1},     {".inherited", ".Cat.speak", 0},
-                 {".left", ".a.Twin.Same.run", 1},  {".left", ".b.Twin.Same.run", 0},
-                 {".right", ".b.Twin.Same.run", 1}, {".right", ".a.Twin.Same.run", 0}};
+    } calls[] = {{".inherited", ".Pet.speak", 1},
+                 {".property", ".Pet.speak", 1},
+                 {".several", ".Pet.speak", 1},
+                 {".inherited", ".Cat.speak", 0},
+                 {".left", ".a.Twin.Same.run", 1},
+                 {".left", ".b.Twin.Same.run", 0},
+                 {".right", ".b.Twin.Same.run", 1},
+                 {".right", ".a.Twin.Same.run", 0},
+                 {".nested", ".Pets.Ball.roll", 0},
+                 {".nestedInParent", ".Pets.Ball.roll", 0},
+                 {".java", ".Pets.Goat.climb", 0},
+                 {".imported", ".lib.Fish.Fish.swim", 1},
+                 {".imported", ".Pets.Fish.swim", 0},
+                 {".importedProperty", ".lib.Fish.Fish.swim", 1},
+                 {".importedProperty", ".Pets.Fish.swim", 0}};
     char names[PADDING][32];
     for (int i = 0; i < PADDING; i++) {
         snprintf(names[i], sizeof(names[i]), "pad/Pad%02d.kt", i);
