@@ -6,8 +6,8 @@ use std::ptr;
 use crate::kotlin_builtins::cbm_kotlin_inject_builtins;
 use crate::kotlin_source_repair::cbm_kotlin_repair_source;
 use crate::native_parser::{
-    RawLanguage, RawTree, ts_parser_delete, ts_parser_new,
-    ts_parser_parse_string, ts_parser_set_language, ts_tree_delete,
+    RawLanguage, RawTree, cbm_parse_kotlin_source, ts_parser_delete,
+    ts_parser_new, ts_parser_set_language, ts_tree_delete,
 };
 use crate::native_tree::RawNode;
 use crate::native_type_registry::{Arena, cbm_arena_strndup};
@@ -71,12 +71,8 @@ unsafe extern "C" fn cbm_kotlin_run_file(
                     );
                 }
                 ts_parser_set_language(parser, language);
-                tree = ts_parser_parse_string(
-                    parser,
-                    ptr::null(),
-                    patched,
-                    patched_len as u32,
-                );
+                tree =
+                    cbm_parse_kotlin_source(parser, patched, patched_len as u32);
                 ts_parser_delete(parser);
                 if debug {
                     cbm_kotlin_log_reparse(
