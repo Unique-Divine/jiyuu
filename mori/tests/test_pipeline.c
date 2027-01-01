@@ -20005,6 +20005,8 @@ TEST(pipeline_import_of_a_file_below_a_package) {
 #define USE(path, from, name)                                                            \
     "import { " name " } from '" path "';\nexport function " from "() {\n  return " name \
     "('a');\n}\n"
+#define AS(path, from, what, name) \
+    "import " what " from '" path "';\nexport function " from "() {\n  return " name "('a');\n}\n"
     static const char *const files[][2] = {
         {"packages/kit/package.json", "{\"name\": \"@acme/kit\", \"main\": \"./index.ts\"}"},
         {"packages/kit/index.ts", "export {};\n"},
@@ -20035,8 +20037,42 @@ TEST(pipeline_import_of_a_file_below_a_package) {
         {"app/tone.ts", USE("@acme/ex/tone", "tone", "fade")},
         {"app/named.ts", USE("@acme/ex/color", "named", "shade")},
         {"app/pattern.ts", USE("@acme/ex/x/low", "pattern", "fade")},
+        /* The local name differs from the function, which has the name of its file. */
+        {"packages/kit/within.ts", WORDS("within") WORDS("beside")},
+        {"packages/kit/blend.ts", "export default function blend(a) {\n  return a;\n}\n"},
+        {"packages/kit/later.ts", "const later = (a) => a;\nexport default later;\n"},
+        {"packages/kit/plain.ts", "export default 1;\n" WORDS("other")},
+        {"other/local.ts", WORDS("near") WORDS("far") WORDS("mix") WORDS("soon") WORDS("none")},
+        {"packages/kit/screen.ts",
+         WORDS("screen") "export default function panel(a) {\n  return a;\n}\n"},
+        {"app/own.ts", AS("@acme/kit/screen", "own", "panel", "panel")},
+        {"app/renamed.ts", AS("@acme/kit/within", "renamed", "{ within as near }", "near")},
+        {"app/second.ts", AS("@acme/kit/within", "second", "{ beside as far }", "far")},
+        {"app/default.ts", AS("@acme/kit/blend", "by_default", "mix", "mix")},
+        {"app/as_default.ts", AS("@acme/kit/blend", "as_default", "{ default as mix }", "mix")},
+        {"packages/kit/Panel.tsx", "export const Panel = (p) => <p>{p.a}</p>;\n"},
+        {"packages/kit/Card.tsx", "export default function Card(p) {\n  return <p>{p.a}</p>;\n}\n"},
+        {"app/element.tsx",
+         "import { Panel as Inner } from '@acme/kit/Panel';\n"
+         "import Box from '../packages/kit/Card';\n"
+         "export function element() {\n  return <Inner a={<Box a={1} />} />;\n}\n"},
+        {"app/part.vue",
+         "<script setup lang=\"ts\">\n" AS("@acme/kit/within", "part", "{ within as near }",
+                                           "near") "</script>\n"},
+        {"app/constant.ts", AS("@acme/kit/later", "constant", "soon", "soon")},
+        {"app/value.ts", AS("@acme/kit/plain", "value", "none", "none")},
+        {"app/rel_renamed.ts",
+         AS("../packages/kit/within", "rel_renamed", "{ within as near }", "near")},
+        {"app/rel_default.ts", AS("../packages/kit/blend", "rel_default", "mix", "mix")},
+        /* A folder with the name of a package that has no such file, and another language. */
+        {"packages/parts/package.json", "{\"name\": \"parts\"}"},
+        {"web/parts/util.ts", WORDS("fit")},
+        {"web/use_parts.ts", USE("parts/util", "use_parts", "fit")},
+        {"contracts/plain/Words.sol", "contract Words {}\n"},
+        {"app/use.sol", "import \"plain/Words.sol\";\ncontract Use {}\n"},
     };
 #undef WORDS
+#undef AS
 #undef USE
     static const struct {
         const char *type;
@@ -20054,6 +20090,21 @@ TEST(pipeline_import_of_a_file_below_a_package) {
         {"CALLS", ".short.short_path", ".src.deep.hue.tint", 1},
         {"CALLS", ".named.named", ".ex.src.hue.shade", 1},
         {"CALLS", ".pattern.pattern", ".src.parts.low.fade", 1},
+        {"CALLS", ".own.own", ".kit.screen.panel", 1},
+        {"CALLS", ".own.own", ".kit.screen.screen", 0},
+        {"CALLS", ".renamed.renamed", ".kit.within.within", 1},
+        {"CALLS", ".second.second", ".kit.within.beside", 1},
+        {"CALLS", ".default.by_default", ".kit.blend.blend", 1},
+        {"CALLS", ".as_default.as_default", ".kit.blend.blend", 1},
+        {"CALLS", ".element.element", ".kit.Panel.Panel", 1},
+        {"CALLS", ".element.element", ".kit.Card.Card", 1},
+        {"CALLS", ".part.part", ".kit.within.within", 1},
+        {"CALLS", ".constant.constant", ".kit.later.later", 1},
+        {"CALLS", ".value.value", ".kit.plain", 0},
+        {"CALLS", ".rel_renamed.rel_renamed", ".kit.within.within", 1},
+        {"CALLS", ".rel_default.rel_default", ".kit.blend.blend", 1},
+        {"IMPORTS", ".use_parts.ts.__file__", ".web.parts.util", 1},
+        {"IMPORTS", ".use.sol.__file__", ".contracts.plain.Words.Words", 1},
         {"IMPORTS", ".tone.ts.__file__", ".ex.src", 0},
     };
     /* More than 50 files take pass_parallel.c, fewer pass_calls.c. */

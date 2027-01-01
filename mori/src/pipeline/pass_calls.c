@@ -27,6 +27,7 @@ static const double PC_SWIFT_AMBIGUOUS_CONF = 0.55;
 #include <stdint.h>
 #include "pipeline/pipeline_internal.h"
 #include "pipeline/lsp_resolve.h"
+#include "pipeline/pass_lsp_cross.h"
 #include "pipeline/laravel_routing.h"
 #include "graph_buffer/graph_buffer.h"
 #include "foundation/log.h"
@@ -162,7 +163,8 @@ static int build_import_map(cbm_pipeline_ctx_t *ctx, const char *rel_path,
                 continue;
             }
             keys[count] = strdup(imp->local_name);
-            vals[count] = target->qualified_name; /* borrowed from gbuf */
+            vals[count] = cbm_pxc_default_import_symbol(ctx->gbuf, imp, target)
+                              ->qualified_name; /* borrowed from gbuf */
             count++;
         }
         free(file_qn);

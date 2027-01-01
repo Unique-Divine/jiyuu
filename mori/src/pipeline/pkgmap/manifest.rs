@@ -20,7 +20,6 @@ pub(super) enum Manifest {
     Swift,
 }
 
-// Keep the native path limit, including for unusually wide Composer maps.
 /// Keys of `package.json` in the map that no import can have. Their values are
 /// paths: the folder of a package, and the targets of `exports` by that folder,
 /// since two packages can have one name.
@@ -37,6 +36,7 @@ fn export_target<'a>(value: Value<'a>, depth: u8) -> Option<&'a [u8]> {
     })
 }
 
+// Keep the native path limit, including for unusually wide Composer maps.
 struct EntryPath {
     bytes: [u8; PATH_LIMIT],
     len: usize,

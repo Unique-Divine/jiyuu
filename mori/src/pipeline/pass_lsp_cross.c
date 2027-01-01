@@ -1503,20 +1503,62 @@ static char *pxc_kotlin_import_from_metadata(const CBMFileResult *result, const 
     return strdup(path);
 }
 
+/* The function or class `name` of the module `module_qn`, or NULL. */
+static const cbm_gbuf_node_t *pxc_module_callable(const cbm_gbuf_t *gbuf, const char *module_qn,
+                                                  const char *name) {
+    char qn[CBM_SZ_512];
+    int len = snprintf(qn, sizeof(qn), "%s.%s", module_qn, name);
+    if (len <= 0 || (size_t)len >= sizeof(qn)) {
+        return NULL;
+    }
+    const cbm_gbuf_node_t *node = cbm_gbuf_find_by_qn(gbuf, qn);
+    bool callable = node && node->label &&
+                    (strcmp(node->label, "Function") == 0 || strcmp(node->label, "Class") == 0);
+    return callable ? node : NULL;
+}
+
+const cbm_gbuf_node_t *cbm_pxc_default_import_symbol(const cbm_gbuf_t *gbuf, const CBMImport *imp,
+                                                     const cbm_gbuf_node_t *target) {
+    bool by_default = imp && imp->local_name &&
+                      (imp->is_default || (imp->member && strcmp(imp->member, "default") == 0));
+    if (!by_default || !target || !target->label || !target->qualified_name ||
+        (strcmp(target->label, "Module") != 0 && strcmp(target->label, "Folder") != 0) ||
+        pxc_module_callable(gbuf, target->qualified_name, imp->local_name)) {
+        return target;
+    }
+    const char *name = pxc_import_leaf(target->qualified_name);
+    const cbm_gbuf_node_t *symbol =
+        name ? pxc_module_callable(gbuf, target->qualified_name, name) : NULL;
+    return symbol ? symbol : target;
+}
+
+static const CBMImport *pxc_import_of_local(const CBMFileResult *result, const char *local_name) {
+    for (int i = 0; result && i < result->imports.count; i++) {
+        const CBMImport *imp = &result->imports.items[i];
+        if (imp->local_name && strcmp(imp->local_name, local_name) == 0) {
+            return imp;
+        }
+    }
+    return NULL;
+}
+
 /* IMPORTS edges correctly target dependency modules, but Python from-imports
  * also carry a source-level member: `from target import handler` is extracted
  * as module_path=`target.handler` while its edge targets Module `P.target`.
  * Reattach that member only when the raw metadata proves one unique,
  * non-aliased path. The shared Python registry must still materialize the
  * resulting exact QN before it earns CALL_REFERENCE. */
-static char *pxc_import_value_qn(CBMLanguage lang, const CBMFileResult *result,
-                                 const char *local_name, const cbm_gbuf_node_t *target) {
+static char *pxc_import_value_qn(const cbm_gbuf_t *gbuf, CBMLanguage lang,
+                                 const CBMFileResult *result, const char *local_name,
+                                 const cbm_gbuf_node_t *target) {
     if (!target || !target->qualified_name)
         return NULL;
     if (lang == CBM_LANG_KOTLIN)
         return pxc_kotlin_import_from_metadata(result, local_name);
     if (lang != CBM_LANG_PYTHON)
-        return strdup(target->qualified_name);
+        return strdup(
+            cbm_pxc_default_import_symbol(gbuf, pxc_import_of_local(result, local_name), target)
+                ->qualified_name);
 
     bool ambiguous = false;
     const char *path = pxc_unique_import_path(result, local_name, &ambiguous);
@@ -1705,7 +1747,7 @@ int cbm_pxc_build_import_map_ex(const cbm_gbuf_t *gbuf, const char *project_name
         /* An annotation-only import (#1277) binds no CALLS name: it gets no value. */
         bool binds = include_type_only ||
                      cbm_imports_local_binds_runtime_name(result ? &result->imports : NULL, local);
-        char *value = binds ? pxc_import_value_qn(lang, result, local, target) : NULL;
+        char *value = binds ? pxc_import_value_qn(gbuf, lang, result, local, target) : NULL;
         if (!value) {
             free(local);
             continue;
