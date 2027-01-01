@@ -337,8 +337,11 @@ An approval for a grouped tool can cover every action, including leaving a
 chat through `chat_manage` or changing privacy through `account_edit`.
 
 Discovery lists 20 tools. Existing scripts can still call the old names
-directly and receive their original result formats. Clients that require
-discovery should switch to the listed names.
+directly and receive their original result formats. Some clients refresh
+the list and warn after each call to an unlisted name, even when it succeeds.
+Use the listed names to avoid those warnings.
+
+`mcp_info()` takes no arguments and now rejects any that you pass.
 
 | Task | Call |
 | --- | --- |
@@ -375,9 +378,11 @@ following result for a basic group.
  "stopped_early": null}
 ```
 
-Errors are not covered yet. Most are plain text, such as `Error: ...` or
-`An error occurred (code: ...)`, and some repeat caller input, such as an
-invalid ID. Rate limits and timeouts return a JSON object under key `error`.
+Check `isError` for a failed call. The explanation can be plain text or a
+JSON `error` object with a type, message and request ID. Partial results and
+changes that may have gone through leave `isError` false. Check the result
+before retrying. Use the [call history](#see-what-happened-to-a-call) to
+look up a request ID.
 
 ### When Telegram Is Unreachable
 

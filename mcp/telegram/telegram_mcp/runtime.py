@@ -48,7 +48,7 @@ from telethon.tl.types import (
     TextWithEntities,
 )
 import re
-from functools import wraps
+from functools import cached_property, wraps
 from pydantic import Field
 import telethon.errors.rpcerrorlist
 from sanitize import (
@@ -182,17 +182,30 @@ class TelegramMCP(FastMCP):
 
         return TOOLS
 
+    @cached_property
+    def _public_catalog(self) -> ListToolsResult:
+        return ListToolsResult(
+            tools=[group.definition(name) for name, group in self.public_tools.items()]
+        )
+
     async def list_tools(self):
-        return [group.definition(name) for name, group in self.public_tools.items()]
+        return self._public_catalog.tools
+
+    async def prepare_catalog(self) -> None:
+        # The broker removes legacy tools before startup. Populate the SDK cache
+        # only after that, including for scripts that call before discovery.
+        cache = self._mcp_server._tool_cache
+        if not cache:
+            for tool in await super().list_tools():
+                cache[tool.name] = tool
+            for tool in self._public_catalog.tools:
+                cache[tool.name] = tool
 
     async def _catalog(self, request: ListToolsRequest) -> ListToolsResult:
-        # A list result (unlike a bare list) keeps cached definitions for
-        # unlisted names. Populate them even when a script calls before listing.
-        public = await self.list_tools()
-        cache = self._mcp_server._tool_cache
-        for tool in await super().list_tools():
-            cache[tool.name] = tool
-        return ListToolsResult(tools=public)
+        # Some clients list after every unlisted call. Returning a result rather
+        # than a bare list keeps the SDK from clearing the private definitions.
+        await self.prepare_catalog()
+        return self._public_catalog
 
     async def call_tool(self, name: str, arguments: dict[str, Any]):
         if name not in self.public_tools or (name == "mcp_info" and not arguments):

@@ -37,3 +37,41 @@ def test_legacy_cache_survives_listing_and_cold_calls():
         assert await server._get_cached_tool_definition("get_history") is cached
 
     asyncio.run(check())
+
+
+def test_repeated_discovery_reuses_both_catalogs_after_broker_setup(monkeypatch):
+    from mcp.types import ListToolsRequest, ListToolsResult
+    from telegram_mcp import runner, routes
+
+    async def check():
+        app = runtime.TelegramMCP("fixture")
+        server = app._mcp_server
+        server.list_tools()(app._catalog)
+
+        def example() -> None:
+            pass
+
+        app.add_tool(example, name="create_group")
+        app.add_tool(example, name="get_history")
+        runner._configure_broker_tools(app)
+        await app.prepare_catalog()
+        assert "create_group" not in server._tool_cache
+        legacy = server._tool_cache["get_history"]
+        public = server._tool_cache["message_read"]
+
+        def unexpected(*args):
+            raise AssertionError("Discovery rebuilt the catalog")
+
+        monkeypatch.setattr(routes.Group, "definition", unexpected)
+        monkeypatch.setattr(app._tool_manager, "list_tools", unexpected)
+        for _ in range(3):
+            result = await server.request_handlers[ListToolsRequest](
+                ListToolsRequest(method="tools/list")
+            )
+            assert isinstance(result.root, ListToolsResult)
+            assert len(result.root.tools) == 20
+            assert server._tool_cache["get_history"] is legacy
+            assert server._tool_cache["message_read"] is public
+            assert "create_group" not in server._tool_cache
+
+    asyncio.run(check())
