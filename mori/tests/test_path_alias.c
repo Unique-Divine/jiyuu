@@ -302,7 +302,7 @@ static bool alias_same_text(const char *a, const char *b) {
 
 /* `baseUrl` and `paths` can come from a file that the configuration extends. Each counts
  * from the folder of the file that it stands in, but `paths` from the `baseUrl` if there is
- * one. The nearest file with an option counts. */
+ * one. The nearest file with an option counts. Only the nearest configuration counts. */
 TEST(path_alias_extends) {
 #define BASE(base) "{\"compilerOptions\":{\"baseUrl\":\"" base "\"}}"
 #define PATHS(target) "{\"compilerOptions\":{\"paths\":{\"@/*\":[\"" target "/*\"]}}}"
@@ -336,6 +336,23 @@ TEST(path_alias_extends) {
          "{\"extends\":\"./tsconfig.json\",\"compilerOptions\":{\"baseUrl\":\"src\"}}"},
         {"list3/tsconfig.json",
          "{\"extends\":[\"../base.json\",\"./gone.json\",\"some/package\"]}"},
+        /* `paths` beside a `baseUrl`, of its own or of the other file. */
+        {"beside/tsconfig.json",
+         "{\"compilerOptions\":{\"baseUrl\":\"src\",\"paths\":{\"@/*\":[\"./*\"]}}}"},
+        {"ownup/tsconfig.json", "{\"extends\":\"../conf/both.json\",\"compilerOptions\":"
+                                "{\"paths\":{\"@/*\":[\"in/*\"]}}}"},
+        /* A nearer configuration without both ends the reach of the one above, unless Mori
+         * does not read all of its settings. */
+        {"above/tsconfig.json", BASE("src")},
+        {"above/strict/tsconfig.json", "{\"compilerOptions\":{\"strict\":true}}"},
+        {"above/js/jsconfig.json", "{}"},
+        {"above/through/tsconfig.json", "{\"extends\":\"../../conf/strict.json\"}"},
+        {"conf/strict.json", "{\"compilerOptions\":{\"strict\":true}}"},
+        {"above/again/tsconfig.json", "{\"extends\":\"../tsconfig.json\"}"},
+        {"above/refs/tsconfig.json", "{\"files\":[],\"references\":[{\"path\":\"./a.json\"}]}"},
+        {"above/package/tsconfig.json", "{\"extends\":\"@tsconfig/node20/tsconfig.json\"}"},
+        {"above/gone/tsconfig.json", "{\"extends\":[\"../../conf/strict.json\",\"./gone.json\"]}"},
+        {"above/broken/tsconfig.json", "{\"compilerOptions\":"},
         /* None of these gives anything. `away.json` is a link out of the project. */
         {"link/tsconfig.json", "{\"extends\":\"./away.json\"}"},
         {"cycle/tsconfig.json", "{\"extends\":\"./a.json\"}"},
@@ -367,6 +384,19 @@ TEST(path_alias_extends) {
         {"empty", "", NULL},
         {"knot", "knot/src", NULL},
         {"list3", "src", NULL},
+        {"beside", "beside/src", "beside/src/x"},
+        {"ownup", "", "in/x"},
+        {"above", "above/src", NULL},
+        {"above/plain", "above/src", NULL},
+        {"above/strict", NULL, NULL},
+        {"above/strict/deep", NULL, NULL},
+        {"above/js", NULL, NULL},
+        {"above/through", NULL, NULL},
+        {"above/again", "above/src", NULL},
+        {"above/refs", "above/src", NULL},
+        {"above/package", "above/src", NULL},
+        {"above/gone", "above/src", NULL},
+        {"above/broken", "above/src", NULL},
         {"link", NULL, NULL},
         {"cycle", NULL, NULL},
         {"gone", NULL, NULL},
@@ -744,7 +774,8 @@ static const char *const alias_configs[] = {
     ALIAS_OPTIONS("\"baseUrl\":\".\""),
     ALIAS_OPTIONS("\"baseUrl\":\"./\",\"paths\":{\"@/*\":[\"*\"]}"),
     ALIAS_OPTIONS("\"baseUrl\":\"\",\"paths\":{}"),
-    ALIAS_OPTIONS("\"baseUrl\":\"../lib\",\"paths\":{\"config\":[\"./src/config.ts\"]}"),
+    ALIAS_OPTIONS("\"baseUrl\":\"../lib\""),
+    ALIAS_OPTIONS("\"paths\":{\"config\":[\"./src/config.ts\"]}"),
     ALIAS_OPTIONS("\"baseUrl\":7,\"paths\":{\"@/*\":[\"src/*\"]}"),
     /* Several targets, none, and values that are no text. */
     ALIAS_OPTIONS(
@@ -757,8 +788,6 @@ static const char *const alias_configs[] = {
         "\"paths\":{\"@/*b\":[\"1/*\"],\"@/*\":[\"2/*\"],\"@/*c\":[\"3/*\"],\"@/*\":[\"4/*\"]}"),
     ALIAS_OPTIONS("\"paths\":[\"@/*\"]"),
     ALIAS_OPTIONS("\"paths\":null"),
-    ALIAS_OPTIONS("\"strict\":true"),
-    "{\"compilerOptions\":[]}",
     "{\"compilerOptions\":{\"baseUrl\":\"one\"},\"compilerOptions\":{\"baseUrl\":\"two\"}}",
     "{\n  // a comment\n  \"compilerOptions\": { /* one */ \"paths\": {\"@/*\": [\"src/*\",],},\n  "
     "},\n}\n",
@@ -767,8 +796,8 @@ static const char *const alias_configs[] = {
     ALIAS_OPTIONS("\"paths\":{\"@/*\":[\"src/\xff*\"]}"),
     ALIAS_OPTIONS("\"paths\":{\"@/*\":[\"a\\u0000b/*\"]}"),
     "",
-    "[]",
-    /* C does not read a file that is there, see path_alias_extends. */
+    /* Here Rust differs from C, see path_alias_extends: a configuration without both options,
+     * `paths` beside a `baseUrl` in another folder, and a file that is there. */
     "{\"extends\":\"./gone.json\"}",
     "{\"extends\":\"./tsconfig.json\",\"compilerOptions\":{\"baseUrl\":\"src\"}}",
     "{\"extends\":\"@tsconfig/node20/tsconfig.json\",\"compilerOptions\":{\"paths\":{\"@/*\":[\"p/"

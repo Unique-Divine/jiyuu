@@ -21297,7 +21297,8 @@ TEST(pipeline_import_of_a_single_name_below_base_url) {
     PASS();
 }
 
-/* Only a file that `tsconfig.json` extends changes. An update gives what a new index has. */
+/* Only a `tsconfig.json` or a file that it extends changes. An update gives what a new index has.
+ */
 TEST(pipeline_update_of_an_extended_config) {
 #define BASE(base) "{\"compilerOptions\": {\"baseUrl\": \"" base "\"}}"
 #define CALLS                                                                                  \
@@ -21320,6 +21321,12 @@ TEST(pipeline_update_of_an_extended_config) {
         {"conf/web.json", "{\"extends\": \"./base.json\"}", "one"},
         {"web/tsconfig.json", "{}", NULL},
         {"web/tsconfig.json", "{\"extends\": \"../conf/web.json\"}", "one"},
+        /* The one above counts only while there is no nearer one. */
+        {"tsconfig.json", BASE("two"), "one"},
+        {"web/tsconfig.json", "{}", NULL},
+        {"web/tsconfig.json", NULL, "two"},
+        {"web/tsconfig.json", "{\"compilerOptions\": {\"strict\": true}}", NULL},
+        {"tsconfig.json", NULL, NULL},
     };
     static const char kit[] = "export function kit(a) {\n  return a;\n}\n";
     static const char *const folders[] = {"one", "two"};
