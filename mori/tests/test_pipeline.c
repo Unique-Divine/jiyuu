@@ -15445,6 +15445,8 @@ TEST(pipeline_delta_preseed_matches_c) {
         " (8,'shop','Class','Sub','shop.b.Sub','b.py',1,2,'{\"base_classes\":[\"Base\",\"B\"]}'),"
         " (9,'shop','Method','Reset','shop.order.Reset','order.go',7,8,"
         "'{\"parent_class\":\"shop.order.Order\",\"is_test\":true}'),"
+        " (20,'shop','Method','Len','shop.order.Order.Len','order.go',9,9,"
+        "'{\"signature\":\"(a \\\"b\\\" int)\",\"return_type\":\"int\",\"x\":1}'),"
         " (10,'shop','Method','id','shop.R.id','R.java',1,1,"
         "'{\"generated\":\"record \\\"accessor\\\" \\\\\",\"parent_class\":\"shop.R\"}'),"
         " (11,'shop','Method','odd','shop.odd','R.java',1,1,"
@@ -20959,6 +20961,161 @@ TEST(pipeline_bare_call_leaves_nested_script_functions) {
         }
         char db_path[512];
         snprintf(db_path, sizeof(db_path), "%s/nested.db", tmp);
+        cbm_pipeline_t *p = cbm_pipeline_new(tmp, db_path, CBM_MODE_FULL);
+        ASSERT_NOT_NULL(p);
+        ASSERT_EQ(cbm_pipeline_run(p), 0);
+        cbm_store_t *s = cbm_store_open_path(db_path);
+        ASSERT_NOT_NULL(s);
+        const char *project = cbm_pipeline_project_name(p);
+        int wrong = 0;
+        for (size_t i = 0; i < sizeof(want) / sizeof(want[0]); i++) {
+            int calls = count_calls_with(s, project, want[i].caller, want[i].callee, NULL);
+            if (calls != want[i].calls) {
+                printf("  %d fillers: %s -> %s: %d\n", fillers, want[i].caller, want[i].callee,
+                       calls);
+                wrong++;
+            }
+        }
+        ASSERT_EQ(wrong, 0);
+        cbm_store_close(s);
+        cbm_pipeline_free(p);
+        th_rmtree(tmp);
+    }
+    PASS();
+}
+
+/* A name taken out of `require()` means the function of the other file, not the constant that
+ * the declaration makes (jiyuu#2147). */
+TEST(pipeline_names_taken_out_of_require) {
+#define USE(head, name, call) head "\nfunction " name "() {\n  " call "('a');\n}\n"
+#define DRAFT "require('./draft')"
+    static const char *const files[][2] = {
+        {"app/draft.js", "function body(a) {\n  return a;\n}\nfunction other(a) {\n  return a;\n}\n"
+                         "module.exports = { body, other };\n"},
+        /* The same name elsewhere. */
+        {"lib/tool.js", "function body(a) {\n  return a;\n}\nmodule.exports = { body };\n"},
+        {"app/plain.js", USE("const { body } = " DRAFT ";", "plain", "body")},
+        {"app/renamed.js", USE("let { body: text } = " DRAFT ";", "renamed", "text")},
+        {"app/fallback.js", USE("var { body = noop } = " DRAFT ";", "fallback", "body")},
+        {"app/second.js", USE("const { body, other } = " DRAFT ";", "second", "other")},
+        {"app/member.js", USE("const body = " DRAFT ".body;", "member", "body")},
+        {"app/typed.ts", USE("const { body } = " DRAFT ";", "typed", "body")},
+        /* The file that passes a name on keeps its constant. */
+        {"app/hub.js", "const { body } = " DRAFT ";\nmodule.exports = { body };\n"},
+        {"app/client.js", "import { body } from './hub';\nfunction client() {\n  body('a');\n}\n"},
+        /* A receiver with the name of the module. */
+        {"app/checker.js", "class Checker {\n  verify(a) {\n    return a;\n  }\n}\n"
+                           "module.exports = { Checker };\n"},
+        {"app/receiver.js", "const { Checker } = require('./checker');\n"
+                            "function receiver(checker) {\n  checker.verify('a');\n}\n"},
+        /* A file and a function in it with one name, and a package with the name of a function. */
+        {".tool/release.js", "function release() {}\nfunction notes(a) {\n  return a;\n}\n"
+                             "module.exports = { release, notes };\n"},
+        {".tool/test/hidden.js",
+         USE("const { notes } = require('../release');", "hidden", "notes")},
+        {"app/builtin.js", USE("const join = require('node:release').join;", "builtin", "join")},
+        {"app/package.js", USE("const { body } = require('some-package');", "package", "body")},
+        /* A function of the file itself, in another scope. */
+        {"app/local.js", "function load() {\n  const { other } = " DRAFT ";\n  other('a');\n}\n"
+                         "function outer() {\n  function inner(b) {\n    return b;\n  }\n"
+                         "  return inner('c');\n}\n"},
+        /* The same with the name that another function takes. */
+        {"app/same.js", "function load() {\n  const { body } = " DRAFT ";\n  body('a');\n}\n"
+                        "function outer() {\n  function body(b) {\n    return b;\n  }\n"
+                        "  return body('c');\n}\n"},
+        /* An own arrow function or class with the name: the calls stay in the file. */
+        {"app/arrow.js", "const body = (x) => x;\n"
+                         "function first() {\n  const { body } = " DRAFT ";\n  body('a');\n}\n"
+                         "function use() {\n  return body('c');\n}\n"},
+        {"app/made.js", "class Checker {\n  constructor(a) {}\n}\n"
+                        "function first() {\n  const { Checker } = require('./checker');\n"
+                        "  new Checker('a');\n}\n"
+                        "function use() {\n  return new Checker('c');\n}\n"},
+        /* The same with a value to fall back on, and with the default export. */
+        {"app/arrow_or.js", "const body = (x) => x;\n"
+                            "function first() {\n  const { body = noop } = " DRAFT ";\n"
+                            "  body('a');\n}\n"
+                            "function use() {\n  return body('c');\n}\n"},
+        {"app/arrow_default.js", "const body = (x) => x;\n"
+                                 "function first() {\n  const body = " DRAFT ".default;\n"
+                                 "  body('a');\n}\n"
+                                 "function use() {\n  return body('c');\n}\n"},
+        {"app/made_or.js", "class Checker {\n  constructor(a) {}\n}\n"
+                           "function first() {\n"
+                           "  const { Checker = Object } = require('./checker');\n"
+                           "  new Checker('a');\n}\n"
+                           "function use() {\n  return new Checker('c');\n}\n"},
+        {"app/made_default.js", "class Checker {\n  constructor(a) {}\n}\n"
+                                "function first() {\n"
+                                "  const { default: Checker } = require('./checker');\n"
+                                "  new Checker('a');\n}\n"
+                                "function use() {\n  return new Checker('c');\n}\n"},
+        /* A value with the name is no target of a call. */
+        {"app/value.js", "const { body } = " DRAFT ";\nfunction first() {\n  body('a');\n}\n"
+                         "function use() {\n  const body = 1;\n  return body;\n}\n"},
+        {"app/top.js", "const { body } = " DRAFT ";\n"
+                       "function outer() {\n  function body(b) {\n    return b;\n  }\n"
+                       "  return body('c');\n}\n"},
+    };
+#undef DRAFT
+#undef USE
+    static const struct {
+        const char *caller;
+        const char *callee;
+        int calls;
+    } want[] = {
+        {".plain.plain", ".app.draft.body", 1},
+        {".plain.plain", ".app.plain.body", 0},
+        {".renamed.renamed", ".app.draft.body", 1},
+        {".renamed.renamed", ".app.renamed.text", 0},
+        {".fallback.fallback", ".app.draft.body", 1},
+        {".second.second", ".app.draft.other", 1},
+        {".member.member", ".app.draft.body", 1},
+        {".typed.typed", ".app.draft.body", 1},
+        {".package.package", ".app.draft.body", 0},
+        {".package.package", ".lib.tool.body", 0},
+        {".local.load", ".app.draft.other", 1},
+        {".local.outer", ".app.local.inner", 1},
+        {".same.outer", ".app.same.body", 1},
+        {".same.outer", ".app.draft.body", 0},
+        {".arrow.use", ".app.arrow.body", 1},
+        {".arrow.use", ".app.draft.body", 0},
+        {".made.use", ".app.made.Checker", 1},
+        {".made.use", ".app.checker.Checker", 0},
+        {".arrow_or.use", ".app.arrow_or.body", 1},
+        {".arrow_or.use", ".app.draft.body", 0},
+        {".arrow_default.use", ".app.arrow_default.body", 1},
+        {".arrow_default.use", ".app.draft.body", 0},
+        {".made_or.use", ".app.made_or.Checker", 1},
+        {".made_or.use", ".app.checker.Checker", 0},
+        {".made_default.use", ".app.made_default.Checker", 1},
+        {".made_default.use", ".app.checker.Checker", 0},
+        {".value.first", ".app.draft.body", 1},
+        {".top.outer", ".app.top.body", 1},
+        {".top.outer", ".app.draft.body", 0},
+        {".client.client", ".app.hub.body", 1},
+        {".receiver.receiver", ".app.checker.Checker.verify", 1},
+        {".hidden.hidden", "release.notes", 1},
+        {".hidden.hidden", ".release.release", 0},
+        {".builtin.builtin", ".release.release", 0},
+    };
+    /* More than 50 files take pass_parallel.c, fewer pass_calls.c. */
+    for (int fillers = 0; fillers <= 52; fillers += 52) {
+        char tmp[256];
+        snprintf(tmp, sizeof(tmp), "/tmp/cbm_require_XXXXXX");
+        ASSERT_NOT_NULL(cbm_mkdtemp(tmp));
+        for (size_t i = 0; i < sizeof(files) / sizeof(files[0]); i++) {
+            write_temp_file(tmp, files[i][0], files[i][1]);
+        }
+        for (int i = 0; i < fillers; i++) {
+            char name[64];
+            char body[64];
+            snprintf(name, sizeof(name), "pad/filler%d.js", i);
+            snprintf(body, sizeof(body), "function pad%d() {}\n", i);
+            write_temp_file(tmp, name, body);
+        }
+        char db_path[512];
+        snprintf(db_path, sizeof(db_path), "%s/require.db", tmp);
         cbm_pipeline_t *p = cbm_pipeline_new(tmp, db_path, CBM_MODE_FULL);
         ASSERT_NOT_NULL(p);
         ASSERT_EQ(cbm_pipeline_run(p), 0);
@@ -46673,6 +46830,7 @@ typedef struct {
     /* The patch steps of the last run, as in closure_patch_result. */
     char steps[32];
     bool no_candidates; /* index without document candidates */
+    bool few_similar;   /* the usual threshold for SEMANTICALLY_RELATED */
 } commit_fixture_t;
 
 static int commit_git(const commit_fixture_t *f, const char *args) {
@@ -46711,7 +46869,9 @@ static int commit_index(commit_fixture_t *f, const char *db, cbm_incremental_rou
     cbm_pipeline_incremental_test_before_final_manifest_once(f->during, f);
     cbm_pipeline_incremental_test_patch_once(commit_patch_step, f);
     /* 0.3 admits the near-duplicates, as in the semantic tests above. */
-    cbm_setenv("CBM_SEMANTIC_THRESHOLD", "0.3", 1);
+    if (!f->few_similar) {
+        cbm_setenv("CBM_SEMANTIC_THRESHOLD", "0.3", 1);
+    }
     int rc = cbm_pipeline_run(p);
     cbm_unsetenv("CBM_SEMANTIC_THRESHOLD");
     cbm_pipeline_free(p);
@@ -46799,6 +46959,7 @@ static int commit_fixture_setup(commit_fixture_t *f) {
     f->during = NULL;
     f->early = NULL;
     f->no_candidates = false;
+    f->few_similar = false;
     snprintf(f->root, sizeof(f->root), "%s", created);
     snprintf(f->repo, sizeof(f->repo), "%s/repo", f->root);
     snprintf(f->db, sizeof(f->db), "%s/updated.db", f->root);
@@ -47292,6 +47453,104 @@ TEST(pipeline_names_its_route) {
     ASSERT_STR_EQ(cbm_pipeline_route(first, &reason), "full");
     ASSERT_STR_EQ(reason, "no_existing_db");
     cbm_pipeline_free(first);
+    th_rmtree(f.root);
+    PASS();
+}
+
+/* The number of values of a method decides whether a type implements an interface. A
+ * change of it brings the edges or takes them away, also when neither file had one. */
+TEST(pipeline_go_method_values_repair) {
+    if (!git_available()) {
+        FAIL("git unavailable");
+    }
+#define GO_API(values) "package api\n\ntype Reader interface {\n\tRead(" values ") int\n}\n"
+#define GO_FILE "package disk\n\ntype File struct{}\n\n"
+#define GO_READ(values, result) \
+    "package disk\n\nfunc (f *File) Read(" values ") " result " {\n\tpanic(0)\n}\n"
+    static const char *const base[][2] = {
+        {"go.mod", "module example.com/shop\n\ngo 1.22\n"},
+        {"api/api.go", GO_API("a int")},
+        {"disk/file.go", GO_FILE "func (f *File) Size() {}\n"},
+        {"disk/read.go", GO_READ("a int", "int")},
+        {"mem/buf.go", "package mem\n\ntype Buf struct{}\n"},
+        {"mem/read.go", "package mem\n\nfunc (b *Buf) Read(a, b int) int {\n\tpanic(0)\n}\n"},
+        {"pad/pad.go", "package pad\n\nfunc Pad() int { return 1 }\n"},
+    };
+    static const struct {
+        const char *file[4];
+        int edges;     /* of File, which changes */
+        int untouched; /* of Buf, which fits an interface with two parameters only */
+        bool full;     /* a full index, not an update of some files */
+        const char *method; /* the file with the method, if not disk/read.go */
+    } steps[] = {
+        {{"disk/read.go", GO_READ("a int", "int") "\nfunc help() {}\n"}, .edges = 1},
+        {{"api/api.go", GO_API("a int") "\n// A comment.\n"}, .edges = 1},
+        {{"disk/file.go", GO_FILE "func (f *File) Size() { panic(0) }\n"}, .edges = 1},
+        {{"disk/read.go", GO_READ("a, b int", "int")}, .edges = 0},
+        {{"disk/read.go", GO_READ("n int", "int")}, .edges = 1},
+        {{"disk/read.go", GO_READ("a int", "")}, .edges = 0},
+        {{"disk/read.go", GO_READ("a int", "int")}, .edges = 1},
+        {{"api/api.go", GO_API("a, b int")}, .untouched = 1},
+        {{"api/api.go", GO_API("a /* b, c */ int")}, .edges = 1},
+        {{"disk/read.go", GO_READ("a int", "(n int, err error)")}, .edges = 0},
+        {{"disk/read.go", GO_READ("größe int", "(int /* a, b */)")}, .edges = 1},
+        {{"disk/read.go", GO_READ("größe, b int", "int")}, .edges = 0},
+        {{"disk/read.go", GO_READ("größe int", "int")}, .edges = 1},
+        /* No type fits the interface, then one does. */
+        {{"api/api.go", GO_API("a, b, c int")}, .edges = 0},
+        {{"api/api.go", GO_API("a int")}, .edges = 1},
+        /* A type that gets or loses a member takes a full index.
+         * The method moves to another file and back. */
+        {{"disk/read.go", "package disk\n\nfunc help() {}\n", "disk/file.go",
+          GO_FILE "func (f *File) Read(a int) int { return a }\n"},
+         .edges = 1,
+         .full = true,
+         .method = "disk/file.go"},
+        {{"disk/file.go", GO_FILE, "disk/read.go", GO_READ("a int", "int")},
+         .edges = 1,
+         .full = true},
+        /* A new name on one side, then on the other. */
+        {{"disk/read.go", "package disk\n\nfunc (f *File) Scan(a int) int { return a }\n"},
+         .full = true},
+        {{"api/api.go", "package api\n\ntype Reader interface {\n\tScan(a int) int\n}\n"},
+         .edges = 1,
+         .full = true},
+        {{"api/api.go", GO_API("a int")}, .full = true},
+        {{"disk/read.go", GO_READ("a int", "int")}, .edges = 1, .full = true},
+        /* One more method: the type lacks it, has it, has another one, has it. */
+        {{"api/api.go", GO_API("a int) int\n\tSize(")}, .full = true},
+        {{"disk/file.go", GO_FILE "func (f *File) Size() int { return 0 }\n"},
+         .edges = 1,
+         .full = true},
+        {{"api/api.go", GO_API("a int) int\n\tSize(unit int")}, .edges = 0},
+        {{"disk/file.go", GO_FILE "func (f *File) Size(unit int) int { return 0 }\n"}, .edges = 1},
+    };
+#undef GO_API
+#undef GO_READ
+#undef GO_FILE
+    commit_fixture_t f;
+    ASSERT_EQ(commit_fixture_setup(&f), 0);
+    /* An edge between the two similar methods would bring in the other file as well. */
+    f.few_similar = true;
+    ASSERT_EQ(tree_write(&f, base, sizeof(base) / sizeof(base[0])), 0);
+    ASSERT_EQ(commit_index(&f, f.db, NULL), 0);
+    ASSERT_EQ(commit_edges_between(&f, "IMPLEMENTS", "disk/file.go", "api/api.go"), 1);
+    int other_routes = 0;
+    for (size_t i = 0; i < sizeof(steps) / sizeof(steps[0]); i++) {
+        const char *method = steps[i].method ? steps[i].method : "disk/read.go";
+        cbm_incremental_route_t route = CBM_INCREMENTAL_ROUTE_CLOSURE_REPAIR;
+        ASSERT_EQ(tree_write(&f, (const char *const(*)[2])steps[i].file, 2), 0);
+        ASSERT_EQ(commit_index(&f, f.db, &route), 0);
+        printf("  step %zu: route %d\n", i, (int)route);
+        other_routes += (route == CBM_INCREMENTAL_ROUTE_CLOSURE_REPAIR) == steps[i].full;
+        ASSERT_EQ(commit_edges_between(&f, "IMPLEMENTS", "disk/file.go", "api/api.go"),
+                  steps[i].edges);
+        ASSERT_EQ(commit_edges_between(&f, "OVERRIDE", method, "api/api.go"), steps[i].edges);
+        ASSERT_EQ(commit_edges_between(&f, "IMPLEMENTS", "mem/buf.go", "api/api.go"),
+                  steps[i].untouched);
+        ASSERT_EQ(commit_graph_differences(&f), 0);
+    }
+    ASSERT_EQ(other_routes, 0);
     th_rmtree(f.root);
     PASS();
 }
@@ -49485,6 +49744,7 @@ SUITE(pipeline) {
     RUN_TEST(pipeline_hint_goes_before_nested_script_functions);
     RUN_TEST(pipeline_unpacked_names_keep_nested_script_functions);
     RUN_TEST(pipeline_bare_call_leaves_nested_script_functions);
+    RUN_TEST(pipeline_names_taken_out_of_require);
     RUN_TEST(pipeline_call_on_a_value_that_an_index_file_passes_on);
     RUN_TEST(pipeline_import_of_a_file_below_a_package);
     RUN_TEST(pipeline_new_source_moves_the_imports_of_its_package);
@@ -49903,6 +50163,7 @@ SUITE(pipeline) {
     RUN_TEST(pipeline_commit_of_code_repairs);
     RUN_TEST(pipeline_commit_keeps_decorator_tags);
     RUN_TEST(pipeline_change_during_a_run_keeps_the_run);
+    RUN_TEST(pipeline_go_method_values_repair);
     RUN_TEST(pipeline_new_files_repair);
     RUN_TEST(pipeline_commit_keeps_override_links);
     RUN_TEST(pipeline_names_its_route);
