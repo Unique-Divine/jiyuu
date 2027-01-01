@@ -22046,6 +22046,19 @@ TEST(pipeline_names_taken_out_of_require) {
         {"app/helper.js", "const load = () => import('./barrel');\n"
                           "export async function helper() {\n"
                           "  const { lone } = await load();\n  lone('a');\n}\n"},
+        /* Such an import beside a name from another file, and beside an outside package. */
+        {"app/beside.js", "const load = () => import('./lone');\n"
+                          "export async function beside() {\n"
+                          "  const { body } = await import('./draft');\n  body('a');\n"
+                          "  const { lone } = await load();\n  lone('a');\n}\n"},
+        {"app/outside.js", "import { it } from 'some-package';\n"
+                           "const load = () => import('./barrel');\n"
+                           "export async function outside() {\n"
+                           "  const { lone } = await load();\n  lone('a');\n}\n"},
+        {"lib/stray.js", "export function stray(a) {\n  return a;\n}\n"},
+        {"app/unrelated.js", "import { body } from './draft';\n"
+                             "const load = () => import('./barrel');\n"
+                             "export function unrelated() {\n  body('a');\n  stray('a');\n}\n"},
         {"app/promise.js", "export function promise() {\n"
                            "  const { body: text } = import('./draft');\n  text('a');\n}\n"},
         {"app/run_time.js", "export async function run_time(name) {\n"
@@ -22127,6 +22140,8 @@ TEST(pipeline_names_taken_out_of_require) {
         {".awaited_as.awaited_as", ".app.draft.body", 1},
         {".awaited_member.awaited_member", ".app.draft.body", 1},
         {".other_name.other_name", ".app.room.enter", 1},
+        {".beside.beside", ".app.draft.body", 1},
+        {".unrelated.unrelated", ".app.draft.body", 1},
         {".promise.promise", ".app.draft.body", 0},
         {".run_time.run_time", ".app.draft.body", 0},
         {".package.package", ".app.draft.body", 0},
@@ -22191,10 +22206,20 @@ TEST(pipeline_names_taken_out_of_require) {
         ASSERT_EQ(
             count_calls_with(s, project, ".other_name.other_name", ".deep.listen", "import_map"),
             0);
-        /* An import that binds no name lowers no guess. */
-        ASSERT_EQ(
-            count_calls_with(s, project, ".helper.helper", ".app.lone.lone", "\"confidence\":0.75"),
-            1);
+        /* An import that binds no name lowers no guess alone, and supports one beside others. A
+         * guess into a file that is not imported stays weak. */
+        static const char *const guesses[][3] = {
+            {".helper.helper", ".app.lone.lone", "\"confidence\":0.75"},
+            {".outside.outside", ".app.lone.lone", "\"confidence\":0.75"},
+            {".beside.beside", ".app.lone.lone", "\"confidence\":0.75"},
+            {".unrelated.unrelated", ".lib.stray.stray", "\"confidence\":0.38"},
+        };
+        for (size_t i = 0; i < sizeof(guesses) / sizeof(guesses[0]); i++) {
+            if (count_calls_with(s, project, guesses[i][0], guesses[i][1], guesses[i][2]) != 1) {
+                printf("  %d fillers: %s is not at %s\n", fillers, guesses[i][0], guesses[i][2]);
+                wrong++;
+            }
+        }
         /* Without `await`, the file is still imported. */
         ASSERT_EQ(
             count_edges_with(s, project, "IMPORTS", ".promise.js.__file__", ".app.draft", NULL), 1);

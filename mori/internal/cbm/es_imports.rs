@@ -149,7 +149,7 @@ impl<'source> Extractor<'source> {
             .and_then(|node| self.identifier_field(node, c"name"));
         let (name, synthesized) = match declared {
             Some(name) => (name, false),
-            // No variable has the module, so no call is checked against it.
+            // No variable has the module.
             None if is_import => (&b""[..], true),
             None => {
                 let name = path_last(path);
