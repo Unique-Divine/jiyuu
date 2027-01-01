@@ -4,7 +4,9 @@ use std::ffi::{CStr, c_char, c_int, c_void};
 use std::ptr;
 
 use crate::ffi_output;
-use crate::go_eval::native::{Type, cbm_type_func, cbm_type_named};
+use crate::go_eval::native::{
+    Type, cbm_type_func, cbm_type_named, cbm_type_unknown,
+};
 use crate::kotlin_companion::companion_alias;
 use crate::kotlin_constructors::register_primary;
 use crate::kotlin_member_lookup::kt_join_dot;
@@ -339,18 +341,26 @@ unsafe fn add_constructor_properties(
             };
             let (name, ty) = (&entry[..colon], &entry[colon + 1..]);
             let name = name.strip_prefix(b"=").unwrap_or(name);
-            if ty == b"?" || matches!(name, [] | [b'-' | b'~' | b'*', ..]) {
+            if matches!(name, [] | [b'-' | b'~' | b'*', ..]) {
                 continue;
             }
             let copy = |text: &[u8]| {
                 cbm_arena_strndup(arena, text.as_ptr().cast(), text.len())
             };
-            let (name, ty) = (copy(name), copy(ty));
+            let name = copy(name);
             let Some(fields) = fields_of(map, arena, def.qualified) else {
                 return;
             };
-            let ty =
-                cbm_kotlin_cross_return_type(arena.cast(), ty, def.namespace);
+            // A type that is no plain name, such as that of a function, is unknown.
+            let ty = if ty == b"?" {
+                cbm_type_unknown()
+            } else {
+                cbm_kotlin_cross_return_type(
+                    arena.cast(),
+                    copy(ty),
+                    def.namespace,
+                )
+            };
             let qualified = kt_join_dot(arena.cast(), def.qualified, name);
             fields.append(arena, name, ty, qualified);
         }

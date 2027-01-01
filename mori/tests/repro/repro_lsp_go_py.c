@@ -49,12 +49,7 @@
  *     lsp_embed_dispatch        (go_lsp.c:1164)       embedded-struct promoted
  *                                                     method (method receiver
  *                                                     type != outer type)
- *     lsp_interface_resolve     (go_lsp.c:1226)       call through an interface
- *                                                     with EXACTLY ONE concrete
- *                                                     implementer in the project
- *     lsp_interface_dispatch    (go_lsp.c:1236)       call through an interface
- *                                                     with 0 or >=2 implementers
- *                                                     (generic fallback)
+ *     lsp_interface_dispatch    (go_walk.rs)          call through an interface
  *     lsp_strategy_cross_file   (go_lsp.c:2925)       cross-file fast-resolve of
  *                                                     an unresolved call against
  *                                                     the global registry
@@ -278,33 +273,15 @@ static const char kGoEmbedDispatch[] =
     "    return o.Greet(1)\n"
     "}\n";
 
-/* lsp_interface_resolve — call through an interface that has EXACTLY ONE
- * concrete implementer in the project (go_lsp.c:1220-1226: impl_count == 1 →
- * resolve to the sole implementer's concrete method). Speaker has one
- * implementer (Dog), so s.Speak() resolves to Dog.Speak. */
-static const char kGoInterfaceResolve[] =
-    "package main\n"
-    "type Speaker interface{ Speak(x int) int }\n"
-    "type Dog struct{}\n"
-    "func (d Dog) Speak(x int) int { return x * 2 }\n"
-    "func caller(s Speaker) int {\n"
-    "    return s.Speak(3)\n"
-    "}\n";
-
-/* lsp_interface_dispatch — call through an interface with TWO implementers, so
- * the sole-implementer shortcut does not fire and the generic interface
- * fallback emits "<iface>.<method>" (go_lsp.c:1232-1236). Speaker has Dog and
- * Cat → ambiguous → generic dispatch. */
-static const char kGoInterfaceDispatch[] =
-    "package main\n"
-    "type Speaker interface{ Speak(x int) int }\n"
-    "type Dog struct{}\n"
-    "func (d Dog) Speak(x int) int { return x * 2 }\n"
-    "type Cat struct{}\n"
-    "func (c Cat) Speak(x int) int { return x * 3 }\n"
-    "func caller(s Speaker) int {\n"
-    "    return s.Speak(3)\n"
-    "}\n";
+/* lsp_interface_dispatch: a call through an interface goes to "<iface>.<method>",
+ * also when only one type implements it. */
+static const char kGoInterfaceDispatch[] = "package main\n"
+                                           "type Speaker interface{ Speak(x int) int }\n"
+                                           "type Dog struct{}\n"
+                                           "func (d Dog) Speak(x int) int { return x * 2 }\n"
+                                           "func caller(s Speaker) int {\n"
+                                           "    return s.Speak(3)\n"
+                                           "}\n";
 
 /* lsp_strategy_cross_file — an unresolved per-file call (callee defined in
  * ANOTHER file) is fixed up by the cross-file fast resolver against the global
@@ -510,11 +487,6 @@ TEST(repro_lsp_go_embed_dispatch) {
     return assert_lsp_strategy("main.go", kGoEmbedDispatch, "lsp_embed_dispatch");
 }
 
-TEST(repro_lsp_go_interface_resolve) {
-    return assert_lsp_strategy("main.go", kGoInterfaceResolve,
-                               "lsp_interface_resolve");
-}
-
 TEST(repro_lsp_go_interface_dispatch) {
     return assert_lsp_strategy("main.go", kGoInterfaceDispatch,
                                "lsp_interface_dispatch");
@@ -635,7 +607,6 @@ SUITE(repro_lsp_go_py) {
     RUN_TEST(repro_lsp_go_direct);
     RUN_TEST(repro_lsp_go_type_dispatch);
     RUN_TEST(repro_lsp_go_embed_dispatch);
-    RUN_TEST(repro_lsp_go_interface_resolve);
     RUN_TEST(repro_lsp_go_interface_dispatch);
     RUN_TEST(repro_lsp_go_strategy_cross_file);
     RUN_TEST(repro_lsp_go_unresolved);

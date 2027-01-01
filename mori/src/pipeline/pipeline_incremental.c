@@ -285,66 +285,15 @@ void cbm_pipeline_free_semantic_manifest(cbm_file_hash_t *manifest, int count) {
     free(manifest);
 }
 
-/* Hash a stable file generation. A concurrent edit is retried once; a second
- * race fails closed so a mixed-generation manifest can never be published. */
-static bool semantic_manifest_read_digest(const char *path, cbm_sha256_ctx *sha,
-                                          cbm_pipeline_t *frozen) {
-    FILE *file = cbm_fopen(path, "rb");
-    if (!file)
-        return false;
-    (void)setvbuf(file, NULL, _IONBF, 0);
-    unsigned char buf[CBM_SZ_64K];
-    size_t len;
-    bool valid = true;
-    while ((len = fread(buf, 1, sizeof(buf), file)) > 0) {
-        if (cbm_pipeline_frozen_checkpoint(frozen)) {
-            valid = false;
-            break;
-        }
-        cbm_sha256_update(sha, buf, len);
-    }
-    valid = valid && !ferror(file);
-    if (fclose(file) != 0)
-        valid = false;
-    return valid;
-}
-
-static bool semantic_manifest_regular(const char *path, cbm_path_info_t *info) {
-    return cbm_path_info_utf8(path, info) == 0 && info->is_regular && !info->is_symlink;
-}
-
-static void semantic_manifest_finish_digest(cbm_sha256_ctx *sha, char out[CBM_SHA256_HEX_LEN + 1]) {
-    uint8_t digest[CBM_SHA256_DIGEST_LEN];
-    cbm_sha256_final(sha, digest);
-    static const char hex[] = "0123456789abcdef";
-    for (int i = 0; i < CBM_SHA256_DIGEST_LEN; i++) {
-        out[i * 2] = hex[digest[i] >> 4];
-        out[i * 2 + 1] = hex[digest[i] & 0x0f];
-    }
-    out[CBM_SHA256_HEX_LEN] = '\0';
-}
-
 static int semantic_manifest_hash_file_ex(const char *abs_path, char out[CBM_SHA256_HEX_LEN + 1],
                                           int64_t *mtime_ns, int64_t *size,
                                           cbm_pipeline_t *frozen) {
-    for (int attempt = 0; attempt < 2; attempt++) {
-        cbm_path_info_t before, after;
-        if (!semantic_manifest_regular(abs_path, &before))
-            return CBM_NOT_FOUND;
-        cbm_sha256_ctx sha;
-        cbm_sha256_init(&sha);
-        if (!semantic_manifest_read_digest(abs_path, &sha, frozen) ||
-            !semantic_manifest_regular(abs_path, &after))
-            return CBM_NOT_FOUND;
-        if (before.size != after.size || before.mtime_ns != after.mtime_ns)
-            continue;
-        semantic_manifest_finish_digest(&sha, out);
-        *mtime_ns = after.mtime_ns;
-        *size = after.size;
-        return 0;
+    enum { RACED = -2 };
+    int rc = cbm_rust_hash_input(abs_path, out, mtime_ns, size, frozen);
+    if (rc == RACED) {
+        cbm_log_warn("semantic_manifest.raced", "path", abs_path);
     }
-    cbm_log_warn("semantic_manifest.raced", "path", abs_path);
-    return CBM_NOT_FOUND;
+    return rc == 0 ? 0 : CBM_NOT_FOUND;
 }
 
 static int semantic_manifest_hash_file(const char *path, char out[CBM_SHA256_HEX_LEN + 1],
@@ -378,40 +327,11 @@ static int semantic_manifest_add(semantic_manifest_builder_t *builder, const cha
 
 static void semantic_manifest_git_digest(const cbm_git_context_t *git_ctx,
                                          char out[CBM_SHA256_HEX_LEN + 1]) {
-    static const char domain[] = "cbm-semantic-git-context-v1";
-    cbm_sha256_ctx sha;
-    cbm_sha256_init(&sha);
-    cbm_sha256_update(&sha, domain, sizeof(domain));
-#define HASH_GIT_BOOL(field)                                      \
-    do {                                                          \
-        const char value = git_ctx && git_ctx->field ? '1' : '0'; \
-        cbm_sha256_update(&sha, #field, sizeof(#field));          \
-        cbm_sha256_update(&sha, &value, sizeof(value));           \
-    } while (0)
-#define HASH_GIT_STRING(field)                                               \
-    do {                                                                     \
-        const char *value = git_ctx && git_ctx->field ? git_ctx->field : ""; \
-        cbm_sha256_update(&sha, #field, sizeof(#field));                     \
-        cbm_sha256_update(&sha, value, strlen(value) + 1);                   \
-    } while (0)
-    HASH_GIT_BOOL(is_git);
-    HASH_GIT_BOOL(is_worktree);
-    HASH_GIT_BOOL(is_detached);
-    HASH_GIT_BOOL(root_exists);
-    HASH_GIT_STRING(branch);
-    HASH_GIT_STRING(branch_slug);
-    HASH_GIT_STRING(head_sha);
-    HASH_GIT_STRING(base_sha);
-#undef HASH_GIT_BOOL
-#undef HASH_GIT_STRING
-    uint8_t digest[CBM_SHA256_DIGEST_LEN];
-    cbm_sha256_final(&sha, digest);
-    static const char hex[] = "0123456789abcdef";
-    for (int i = 0; i < CBM_SHA256_DIGEST_LEN; i++) {
-        out[i * 2] = hex[digest[i] >> 4];
-        out[i * 2 + 1] = hex[digest[i] & 0x0f];
-    }
-    out[CBM_SHA256_HEX_LEN] = '\0';
+    static const cbm_git_context_t none = {0};
+    const cbm_git_context_t *git = git_ctx ? git_ctx : &none;
+    const bool flags[] = {git->is_git, git->is_worktree, git->is_detached, git->root_exists};
+    const char *const texts[] = {git->branch, git->branch_slug, git->head_sha, git->base_sha};
+    cbm_rust_git_digest(flags, texts, out);
 }
 
 static int semantic_manifest_walk_controls(semantic_manifest_builder_t *builder,
@@ -903,6 +823,115 @@ static int frozen_fresh_manifest(cbm_pipeline_t *p, cbm_file_hash_t **out, int *
 #if defined(CBM_INCREMENTAL_TEST_API) && CBM_INCREMENTAL_TEST_API
 static bool closure_is_alias_config(const cbm_path_alias_collection_t *aliases,
                                     const char *rel_path);
+
+/* The C code that input_digest.rs replaces, for comparison. */
+/* Hash a stable file generation. A concurrent edit is retried once; a second
+ * race fails closed so a mixed-generation manifest can never be published. */
+static bool semantic_manifest_read_digest(const char *path, cbm_sha256_ctx *sha,
+                                          cbm_pipeline_t *frozen) {
+    FILE *file = cbm_fopen(path, "rb");
+    if (!file)
+        return false;
+    (void)setvbuf(file, NULL, _IONBF, 0);
+    unsigned char buf[CBM_SZ_64K];
+    size_t len;
+    bool valid = true;
+    while ((len = fread(buf, 1, sizeof(buf), file)) > 0) {
+        if (cbm_pipeline_frozen_checkpoint(frozen)) {
+            valid = false;
+            break;
+        }
+        cbm_sha256_update(sha, buf, len);
+    }
+    valid = valid && !ferror(file);
+    if (fclose(file) != 0)
+        valid = false;
+    return valid;
+}
+
+static bool semantic_manifest_regular(const char *path, cbm_path_info_t *info) {
+    return cbm_path_info_utf8(path, info) == 0 && info->is_regular && !info->is_symlink;
+}
+
+static void semantic_manifest_finish_digest(cbm_sha256_ctx *sha, char out[CBM_SHA256_HEX_LEN + 1]) {
+    uint8_t digest[CBM_SHA256_DIGEST_LEN];
+    cbm_sha256_final(sha, digest);
+    static const char hex[] = "0123456789abcdef";
+    for (int i = 0; i < CBM_SHA256_DIGEST_LEN; i++) {
+        out[i * 2] = hex[digest[i] >> 4];
+        out[i * 2 + 1] = hex[digest[i] & 0x0f];
+    }
+    out[CBM_SHA256_HEX_LEN] = '\0';
+}
+
+static int hash_input_c(const char *abs_path, char out[CBM_SHA256_HEX_LEN + 1], int64_t *mtime_ns,
+                        int64_t *size, cbm_pipeline_t *frozen) {
+    for (int attempt = 0; attempt < 2; attempt++) {
+        cbm_path_info_t before, after;
+        if (!semantic_manifest_regular(abs_path, &before))
+            return CBM_NOT_FOUND;
+        cbm_sha256_ctx sha;
+        cbm_sha256_init(&sha);
+        if (!semantic_manifest_read_digest(abs_path, &sha, frozen) ||
+            !semantic_manifest_regular(abs_path, &after))
+            return CBM_NOT_FOUND;
+        if (before.size != after.size || before.mtime_ns != after.mtime_ns)
+            continue;
+        semantic_manifest_finish_digest(&sha, out);
+        *mtime_ns = after.mtime_ns;
+        *size = after.size;
+        return 0;
+    }
+    cbm_log_warn("semantic_manifest.raced", "path", abs_path);
+    return CBM_NOT_FOUND;
+}
+
+static void git_digest_c(const cbm_git_context_t *git_ctx, char out[CBM_SHA256_HEX_LEN + 1]) {
+    static const char domain[] = "cbm-semantic-git-context-v1";
+    cbm_sha256_ctx sha;
+    cbm_sha256_init(&sha);
+    cbm_sha256_update(&sha, domain, sizeof(domain));
+#define HASH_GIT_BOOL(field)                                      \
+    do {                                                          \
+        const char value = git_ctx && git_ctx->field ? '1' : '0'; \
+        cbm_sha256_update(&sha, #field, sizeof(#field));          \
+        cbm_sha256_update(&sha, &value, sizeof(value));           \
+    } while (0)
+#define HASH_GIT_STRING(field)                                               \
+    do {                                                                     \
+        const char *value = git_ctx && git_ctx->field ? git_ctx->field : ""; \
+        cbm_sha256_update(&sha, #field, sizeof(#field));                     \
+        cbm_sha256_update(&sha, value, strlen(value) + 1);                   \
+    } while (0)
+    HASH_GIT_BOOL(is_git);
+    HASH_GIT_BOOL(is_worktree);
+    HASH_GIT_BOOL(is_detached);
+    HASH_GIT_BOOL(root_exists);
+    HASH_GIT_STRING(branch);
+    HASH_GIT_STRING(branch_slug);
+    HASH_GIT_STRING(head_sha);
+    HASH_GIT_STRING(base_sha);
+#undef HASH_GIT_BOOL
+#undef HASH_GIT_STRING
+    uint8_t digest[CBM_SHA256_DIGEST_LEN];
+    cbm_sha256_final(&sha, digest);
+    static const char hex[] = "0123456789abcdef";
+    for (int i = 0; i < CBM_SHA256_DIGEST_LEN; i++) {
+        out[i * 2] = hex[digest[i] >> 4];
+        out[i * 2 + 1] = hex[digest[i] & 0x0f];
+    }
+    out[CBM_SHA256_HEX_LEN] = '\0';
+}
+
+int cbm_pipeline_test_hash_input(bool rust, const char *path, char *out, int64_t *mtime_ns,
+                                 int64_t *size) {
+    return rust ? semantic_manifest_hash_file(path, out, mtime_ns, size)
+                : hash_input_c(path, out, mtime_ns, size, NULL);
+}
+
+void cbm_pipeline_test_git_digest(bool rust, const cbm_git_context_t *git, char *out) {
+    (rust ? semantic_manifest_git_digest : git_digest_c)(git, out);
+}
 
 /* The C code that settled_manifest.rs replaces, for comparison. */
 static bool semantic_manifest_package_control(const char *name) {

@@ -33,7 +33,12 @@ pub(crate) struct FieldList {
     pub(crate) types: *mut Type,
 }
 
-unsafe fn is_private(
+/// Whether the declaration is marked `private`.
+///
+/// # Safety
+///
+/// The declaration borrows the tree of the live context.
+pub(crate) unsafe fn is_private(
     ctx: *mut KotlinContext,
     declaration: BorrowedNode<'_>,
 ) -> bool {
