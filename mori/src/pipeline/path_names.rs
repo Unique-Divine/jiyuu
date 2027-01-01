@@ -9,7 +9,7 @@ use std::ffi::{CStr, c_int};
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[repr(i32)]
 // Keep the discriminants aligned with cbm_path_language_t.
-enum Language {
+pub(crate) enum Language {
     /// Mori does not know how other files refer to such a file.
     Unknown = 0,
     /// Text such as Markdown or JSON, which nobody imports by a module name.
@@ -171,7 +171,7 @@ fn bound_names(surface: &[u8], put: Put) {
 }
 
 #[cfg(feature = "native-engine-abi")]
-mod ffi {
+pub(crate) mod ffi {
     use super::{Change, Language, bound_names, path_names};
     use crate::delta_rows_ffi::{bytes, list};
     use crate::path_alias::ffi::{Aliases, rows};
@@ -186,22 +186,22 @@ mod ffi {
     const LARGEST: u64 = 16 << 20;
 
     #[repr(C)]
-    struct PathChange {
-        repo: *const c_char,
-        path: *const c_char,
-        deleted: bool,
-        language: Language,
-        others: *const *const c_char,
-        other_count: c_int,
-        aliases: *const Aliases,
+    pub(crate) struct PathChange {
+        pub(crate) repo: *const c_char,
+        pub(crate) path: *const c_char,
+        pub(crate) deleted: bool,
+        pub(crate) language: Language,
+        pub(crate) others: *const *const c_char,
+        pub(crate) other_count: c_int,
+        pub(crate) aliases: *const Aliases,
     }
 
-    type PutName =
+    pub(crate) type PutName =
         unsafe extern "C" fn(*mut c_void, *const c_char, usize, c_int);
 
     /// The reason why a repair cannot follow the change, or null.
     #[unsafe(no_mangle)]
-    unsafe extern "C" fn cbm_rust_path_names(
+    pub(crate) unsafe extern "C" fn cbm_rust_path_names(
         change: *const PathChange,
         put: PutName,
         data: *mut c_void,
@@ -256,7 +256,7 @@ mod ffi {
 
     /// `surface` can be null.
     #[unsafe(no_mangle)]
-    unsafe extern "C" fn cbm_rust_bound_names(
+    pub(crate) unsafe extern "C" fn cbm_rust_bound_names(
         surface: *const c_char,
         put: PutName,
         data: *mut c_void,
